@@ -6481,6 +6481,7 @@ function Module3({
       dropdowns: dropdowns,
       rendicion: editRend,
       todasRendiciones: rendiciones,
+      liquidaciones: liquidacionesRRHH,
       tripId: formTripId,
       onSave: handleSave,
       onBack: () => {
@@ -6765,6 +6766,7 @@ function RendicionForm({
   session,
   rendicion,
   todasRendiciones,
+  liquidaciones = [],
   tripId
 }) {
   // Si rendicion viene cargada, estamos editando una rendición existente (stand by).
@@ -6982,19 +6984,81 @@ function RendicionForm({
     });
     return m;
   }, [todasRendiciones, rendicion]);
-  const driverEntregas = useMemo(() => {
+  // Fin del periodo de entregas: el dia anterior a la llegada. Si el viaje se
+  // hace en el dia (o la llegada es anterior al inicio) se toma la llegada:
+  // si no, el periodo quedaba al reves (07/10 - 06/10) y no entraba nada.
+  const periodoHasta = dateToMinus1 && dateToMinus1 >= toISO(dateFrom) ? dateToMinus1 : toISO(dateTo);
+  const claveEntR = e => String(e.id) + "|" + String(e.moneda || "ARS");
+  // Entregas que ya tienen dueño fuera de esta rendicion: descontadas en una
+  // rendicion cerrada, agregadas a mano en otra rendicion, o descontadas en una
+  // liquidacion de RRHH vigente.
+  const ocupadas = useMemo(() => {
+    const m = { ...yaRendidas };
+    const propia = String(rendicion && rendicion.id || "");
+    (todasRendiciones || []).forEach(r => {
+      if (String(r.id) === propia) return;
+      const aj = r.ajusteEntregas || {};
+      (aj.agregadas || []).forEach(k => { if (!m[k]) m[k] = r.id; });
+    });
+    const lista = v => { if (Array.isArray(v)) return v; try { const x = JSON.parse(v || "[]"); return Array.isArray(x) ? x : []; } catch (er) { return []; } };
+    (liquidaciones || []).forEach(l => {
+      if (l.estado === "anulada") return;
+      let prev = l.previas; if (typeof prev === "string") { try { prev = JSON.parse(prev); } catch (er) { prev = {}; } }
+      lista(l.entregaIds).concat(lista((prev || {}).entregas)).forEach(k => { if (!m[k]) m[k] = l.id; });
+    });
+    return m;
+  }, [yaRendidas, todasRendiciones, liquidaciones, rendicion]);
+  // Ajuste manual: entregas anticipadas agregadas a mano y entregas del
+  // periodo que se quitaron. Se guarda con la rendicion (columna ajusteEntregas).
+  const [ajusteEnt, setAjusteEnt] = useState(() => {
+    const a = (rendicion && rendicion.ajusteEntregas) || {};
+    return { agregadas: [...(a.agregadas || [])], quitadas: [...(a.quitadas || [])] };
+  });
+  const [agregarEntOpen, setAgregarEntOpen] = useState(false);
+  const [entAAgregar, setEntAAgregar] = useState([]);
+  const entregasDeViaje = useMemo(() => (entregas || []).filter(e => e.chofer === driver && !esEntregaSueldo(e)), [entregas, driver]);
+  const entregasAuto = useMemo(() => {
     if (!driver || !dateFrom) return [];
     const from = toISO(dateFrom);
-    return entregas.filter(e => {
-      if (e.chofer !== driver) return false;
-      if (esEntregaSueldo(e)) return false; // sueldo: va a RRHH, no a la rendicion
-      if (yaRendidas[String(e.id) + "|" + String(e.moneda || "ARS")]) return false; // ya descontada en otra rendicion cerrada
+    return entregasDeViaje.filter(e => {
+      if (ocupadas[claveEntR(e)]) return false; // ya descontada en otro lado
       const eFecha = toISO(e.fecha);
       if (from && eFecha < from) return false;
-      if (dateToMinus1 && eFecha > dateToMinus1) return false;
+      if (periodoHasta && eFecha > periodoHasta) return false;
       return true;
     });
-  }, [entregas, driver, dateFrom, dateToMinus1, yaRendidas]);
+  }, [entregasDeViaje, driver, dateFrom, periodoHasta, ocupadas]);
+  const driverEntregas = useMemo(() => {
+    const autoOk = entregasAuto.filter(e => !ajusteEnt.quitadas.includes(claveEntR(e)));
+    const ya = new Set(autoOk.map(claveEntR));
+    const manuales = entregasDeViaje.filter(e => ajusteEnt.agregadas.includes(claveEntR(e)) && !ya.has(claveEntR(e)) && !ocupadas[claveEntR(e)]);
+    return [...autoOk, ...manuales.map(e => ({ ...e, _manual: true }))]
+      .sort((a, b) => (toISO(a.fecha) || "").localeCompare(toISO(b.fecha) || ""));
+  }, [entregasAuto, entregasDeViaje, ajusteEnt, ocupadas]);
+  const entQuitadas = entregasAuto.filter(e => ajusteEnt.quitadas.includes(claveEntR(e)));
+  // Para agregar a mano: entregas de viaje del chofer que no estan en ninguna rendicion
+  const entCandidatas = entregasDeViaje
+    .filter(e => !ocupadas[claveEntR(e)] && !driverEntregas.some(d => claveEntR(d) === claveEntR(e)))
+    .sort((a, b) => (toISO(b.fecha) || "").localeCompare(toISO(a.fecha) || ""));
+  function quitarEntrega(e) {
+    const k = claveEntR(e);
+    setAjusteEnt(p => e._manual
+      ? { ...p, agregadas: p.agregadas.filter(x => x !== k) }
+      : { ...p, quitadas: p.quitadas.includes(k) ? p.quitadas : [...p.quitadas, k] });
+  }
+  function restaurarEntrega(e) {
+    const k = claveEntR(e);
+    setAjusteEnt(p => ({ ...p, quitadas: p.quitadas.filter(x => x !== k) }));
+  }
+  function agregarEntregas() {
+    const auto = new Set(entregasAuto.map(claveEntR));
+    setAjusteEnt(p => ({
+      quitadas: p.quitadas.filter(k => !entAAgregar.includes(k)),
+      agregadas: [...new Set([...p.agregadas, ...entAAgregar.filter(k => !auto.has(k))])]
+    }));
+    setEntAAgregar([]);
+    setAgregarEntOpen(false);
+  }
   const entByCur = {
     ARS: [],
     CLP: [],
@@ -7198,7 +7262,7 @@ Podés guardar en stand by y completarla después.`);
       driver,
       cerradaAt: fmtDT(new Date()),
       cerradaPor: session.username,
-      periodo: { desde: dateFrom, hasta: dateToMinus1 || dateTo },
+      periodo: { desde: dateFrom, hasta: periodoHasta || dateTo },
       tramos: segs.map(sg => ({
         segId: sg.segId, tripId: sg.tripId,
         desde: sg.desde, hasta: sg.hasta,
@@ -7211,7 +7275,8 @@ Podés guardar en stand by y completarla después.`);
       })),
       entregas: driverEntregas.map(e => ({
         id: e.id, fecha: e.fecha, responsable: e.responsable,
-        monto: e.monto, moneda: e.moneda, equivARS: entAARS(e.monto, e.moneda)
+        monto: e.monto, moneda: e.moneda, equivARS: entAARS(e.monto, e.moneda),
+        manual: !!e._manual
       })),
       devolucion,
       tcManual: { USD: moneyNum(tcEntrega.USD) > 0, CLP: moneyNum(tcEntrega.CLP) > 0 },
@@ -7268,6 +7333,7 @@ Podés guardar en stand by y completarla después.`);
       odoFinal: odoFinN || "",
       devolucion,
       tcEntrega,
+      ajusteEntregas: ajusteEnt,
       segments: segs,
       totals: {
         totalSegARS,
@@ -7530,19 +7596,24 @@ Podés guardar en stand by y completarla después.`);
     className: "card-header"
   }, /*#__PURE__*/React.createElement("div", {
     className: "card-title"
-  }, "💵 Dinero entregado al chofer")), /*#__PURE__*/React.createElement("div", {
+  }, "💵 Dinero entregado al chofer"), h("button", {
+    className: "btn btn-secondary btn-sm",
+    onClick: () => { setEntAAgregar([]); setAgregarEntOpen(true); },
+    disabled: entCandidatas.length === 0,
+    title: entCandidatas.length === 0 ? "No hay entregas de viaje de " + driver + " fuera de una rendición" : "Agregar a mano una entrega de viaje que no entró por fecha (por ejemplo, plata dada con anticipación)"
+  }, "➕ Agregar entrega", entCandidatas.length ? " (" + entCandidatas.length + ")" : "")), /*#__PURE__*/React.createElement("div", {
     className: "card-body"
   }, /*#__PURE__*/React.createElement("div", {
     className: "form-hint",
     style: {
       marginBottom: 12
     }
-  }, "Período: ", fmtDate(dateFrom), " — ", fmtDate(dateToMinus1 || dateTo), /*#__PURE__*/React.createElement("span", {
+  }, "Período: ", fmtDate(dateFrom), " — ", fmtDate(periodoHasta || dateTo), /*#__PURE__*/React.createElement("span", {
     style: {
       marginLeft: 8,
       color: "var(--text3)"
     }
-  }, "(hasta el día anterior a la llegada)")), CURRENCIES.filter(cur => entByCur[cur].length > 0).map(cur => /*#__PURE__*/React.createElement("div", {
+  }, periodoHasta && periodoHasta === dateToMinus1 ? "(hasta el día anterior a la llegada)" : "(viaje en el día: incluye la fecha de llegada)")), CURRENCIES.filter(cur => entByCur[cur].length > 0).map(cur => /*#__PURE__*/React.createElement("div", {
     key: cur,
     style: {
       marginBottom: 16
@@ -7570,9 +7641,12 @@ Podés guardar en stand by y completarla después.`);
       ? "Cotizaci\u00f3n pactada con el chofer: ARS cada 100 CLP. Vac\u00edo = la del sistema."
       : "Cotizaci\u00f3n pactada con el chofer: ARS por 1 USD. Vac\u00edo = la del sistema.",
     style: { width: 96, height: 26, padding: "2px 6px", fontSize: 11, textTransform: "none", letterSpacing: 0 }
-  }))))), /*#__PURE__*/React.createElement("tbody", null, entByCur[cur].map(e => /*#__PURE__*/React.createElement("tr", {
-    key: e.id
-  }, /*#__PURE__*/React.createElement("td", null, fmtDate(e.fecha)), /*#__PURE__*/React.createElement("td", null, e.responsable), /*#__PURE__*/React.createElement("td", {
+  }))), h("th", { style: { width: 40 } }))), /*#__PURE__*/React.createElement("tbody", null, entByCur[cur].map(e => /*#__PURE__*/React.createElement("tr", {
+    key: e.id + "|" + cur
+  }, /*#__PURE__*/React.createElement("td", null, fmtDate(e.fecha), e._manual && h("span", {
+    style: { marginLeft: 6, fontSize: 10, fontWeight: 600, color: "var(--accent)", border: "1px solid var(--accent)", borderRadius: 4, padding: "0 4px" },
+    title: "Agregada a mano: no entraba por fecha"
+  }, "MANUAL")), /*#__PURE__*/React.createElement("td", null, e.responsable), /*#__PURE__*/React.createElement("td", {
     style: {
       fontFamily: "var(--mono)"
     }
@@ -7581,7 +7655,12 @@ Podés guardar en stand by y completarla después.`);
       fontFamily: "var(--mono)",
       color: "var(--text3)"
     }
-  }, fmtNum(entAARS(e.monto, cur))))), /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+  }, fmtNum(entAARS(e.monto, cur))), h("td", { style: { textAlign: "center" } }, h("button", {
+    className: "btn btn-danger btn-sm",
+    style: { padding: "2px 8px" },
+    onClick: () => quitarEntrega(e),
+    title: e._manual ? "Sacar esta entrega agregada a mano" : "Quitar esta entrega de la rendición (queda libre para otra rendición)"
+  }, "✕")))), /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
     colSpan: 2,
     style: {
       fontWeight: 600,
@@ -7598,13 +7677,17 @@ Podés guardar en stand by y completarla después.`);
       fontFamily: "var(--mono)",
       color: "var(--text3)"
     }
-  }, fmtNum(entAARS(entBruto[cur], cur))))))))), CURRENCIES.every(cur => entByCur[cur].length === 0) && /*#__PURE__*/React.createElement("div", {
+  }, fmtNum(entAARS(entBruto[cur], cur))), h("td", null))))))), CURRENCIES.every(cur => entByCur[cur].length === 0) && /*#__PURE__*/React.createElement("div", {
     style: {
       fontSize: 12,
       color: "var(--text3)",
       marginBottom: 8
     }
-  }, "Sin entregas en el período"), CURRENCIES.some(cur => entByCur[cur].length > 0) && /*#__PURE__*/React.createElement("div", {
+  }, "Sin entregas en el período"), entQuitadas.length > 0 && h("div", {
+    style: { fontSize: 12, color: "var(--text3)", margin: "4px 0 10px" }
+  }, "Quitadas del período: ", entQuitadas.map((e, i) => h("span", { key: claveEntR(e), style: { marginRight: 10, whiteSpace: "nowrap" } },
+    fmtDate(e.fecha), " · ", fmtNum(e.monto), " ", e.moneda || "ARS", " ",
+    h("button", { className: "btn btn-secondary btn-sm", style: { padding: "0 6px", fontSize: 11 }, onClick: () => restaurarEntrega(e), title: "Volver a incluirla" }, "↩")))), CURRENCIES.some(cur => entByCur[cur].length > 0) && /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 8,
       padding: "12px 16px",
@@ -8027,7 +8110,35 @@ Podés guardar en stand by y completarla después.`);
           h("button", { className: "btn btn-secondary", onClick: () => { setSegsAAgregar([]); setAgregarOpen(false); } }, "Cancelar"),
           h("button", { className: "btn btn-primary", onClick: agregarTramos, disabled: segsAAgregar.length === 0 },
             "➕ Agregar", segsAAgregar.length ? " (" + segsAAgregar.length + ")" : "")))));
-  })(), /*#__PURE__*/React.createElement("div", {
+  })(), agregarEntOpen && h("div", { className: "modal-overlay" },
+    // Entregas de viaje del chofer que no estan en ninguna rendicion ni liquidacion
+    h("div", { className: "modal-box", style: { width: "min(760px, 94vw)", maxHeight: "85vh", display: "flex", flexDirection: "column" } },
+      h("div", { className: "modal-header" }, "➕ Agregar entregas de viaje de ", driver),
+      h("div", { className: "modal-body", style: { overflowY: "auto" } },
+        h("div", { style: { fontSize: 12, color: "var(--text3)", marginBottom: 10 } }, "Entregas de plata para viaje que todavía no están en ninguna rendición ni liquidación."),
+        entCandidatas.length === 0
+          ? h("div", { style: { fontSize: 13, color: "var(--text3)" } }, "No hay entregas pendientes.")
+          : h("div", { className: "table-wrap" }, h("table", null,
+              h("thead", null, h("tr", null, h("th", { style: { width: 50 } }), h("th", null, "Fecha"), h("th", null, "Responsable"), h("th", null, "Forma de pago"), h("th", { style: { textAlign: "right" } }, "Monto"), h("th", null, "Obs."))),
+              h("tbody", null, entCandidatas.map(e => {
+                const k = claveEntR(e);
+                const sel = entAAgregar.includes(k);
+                return h("tr", { key: k, style: sel ? { background: "rgba(79,127,255,.07)" } : null },
+                  h("td", null, h("input", {
+                    type: "checkbox", checked: sel,
+                    onChange: () => setEntAAgregar(p => p.includes(k) ? p.filter(x => x !== k) : [...p, k]),
+                    style: { width: 16, height: 16, cursor: "pointer" }
+                  })),
+                  h("td", { style: { whiteSpace: "nowrap" } }, fmtDate(e.fecha), entQuitadas.some(q => claveEntR(q) === k) ? h("span", { style: { marginLeft: 6, fontSize: 10, color: "var(--text3)" } }, "(quitada)") : null),
+                  h("td", { style: { fontSize: 12 } }, e.responsable || "—"),
+                  h("td", { style: { fontSize: 12 } }, e.formaPago || "—"),
+                  h("td", { style: { textAlign: "right", fontFamily: "var(--mono)", whiteSpace: "nowrap" } }, fmtNum(e.monto), " ", e.moneda || "ARS"),
+                  h("td", { style: { fontSize: 11, color: "var(--text3)" } }, e.obs || ""));
+              }))))),
+      h("div", { className: "modal-footer" },
+        h("button", { className: "btn btn-secondary", onClick: () => { setEntAAgregar([]); setAgregarEntOpen(false); } }, "Cancelar"),
+        h("button", { className: "btn btn-primary", onClick: agregarEntregas, disabled: entAAgregar.length === 0 },
+          "➕ Agregar", entAAgregar.length ? " (" + entAAgregar.length + ")" : "")))), /*#__PURE__*/React.createElement("div", {
     className: "save-bar"
   }, /*#__PURE__*/React.createElement("button", {
     className: "btn btn-secondary",
@@ -9789,9 +9900,57 @@ function Module6({
     .sort((a, b) => (toInputDate(a.fecha) || "").localeCompare(toInputDate(b.fecha) || "")),
   [entregas, selChofer, usados]);
 
+  // ── Plata de VIAJE que no entro en ninguna rendicion ──
+  // Rango: desde el inicio de la rendicion mas antigua hasta la llegada de la
+  // mas reciente de las rendiciones marcadas. Toda entrega de viaje del chofer
+  // en ese rango que no se descontó en una rendicion (ni en otra liquidacion)
+  // aparece aca, para no dejar plata sin descontar.
+  const rendIncSel = rendPend.filter(r => incRend[r.id] === "incluir");
+  function finRend(r) {
+    const c = r.cierre;
+    const fechas = ((c && c.tramos) || r.segments || [])
+      .map(sg => toInputDate(sg.fechaLlegadaPrevista || sg.fechaLlegadaReal || ""))
+      .filter(Boolean).sort();
+    return fechas[fechas.length - 1] || (c && c.periodo && c.periodo.hasta ? toInputDate(c.periodo.hasta) : "") || inicioRend(r);
+  }
+  const rangoViaje = useMemo(() => {
+    const ini = rendIncSel.map(inicioRend).filter(Boolean).sort();
+    const fin = rendIncSel.map(finRend).filter(Boolean).sort();
+    return ini.length && fin.length ? { desde: ini[0], hasta: fin[fin.length - 1] } : null;
+  }, [rendIncSel.map(r => r.id).join("|"), fechaInicioPorSeg]);
+  // Entregas que ya tienen rendicion: las de la copia fija de una cerrada y las
+  // agregadas a mano en cualquier rendicion (abierta o cerrada).
+  const entEnRendicion = useMemo(() => {
+    const m = {};
+    (rendiciones || []).forEach(r => {
+      if (r.estado === "cerrada" && r.cierre) (r.cierre.entregas || []).forEach(e => { if (e && e.id) m[String(e.id) + "|" + String(e.moneda || "ARS")] = r.id; });
+      ((r.ajusteEntregas || {}).agregadas || []).forEach(k => { if (!m[k]) m[k] = r.id; });
+    });
+    return m;
+  }, [rendiciones]);
+  const entViajePend = useMemo(() => !selChofer || !rangoViaje ? [] : (entregas || [])
+    .filter(e => {
+      if (e.chofer !== selChofer || esEntregaSueldo(e) || esChoferFletero(dropdowns, e.chofer)) return false;
+      if (clavesEntrega(e).some(k => usados.es.has(k)) || entEnRendicion[claveEnt(e)]) return false;
+      const f = toInputDate(e.fecha);
+      return !!f && f >= rangoViaje.desde && f <= rangoViaje.hasta;
+    })
+    .map(e => ({ ...e, _viaje: true })),
+  [entregas, selChofer, rangoViaje, usados, entEnRendicion]);
+  // Aparecen ya marcadas para descontar; se pueden destildar.
+  const vistasViaje = useRef(new Set());
+  useEffect(() => {
+    const nuevas = entViajePend.map(claveEnt).filter(k => !vistasViaje.current.has(k));
+    if (!nuevas.length) return;
+    nuevas.forEach(k => vistasViaje.current.add(k));
+    setIncEnt(p => { const n = { ...p }; nuevas.forEach(k => { if (!n[k]) n[k] = "incluir"; }); return n; });
+  }, [entViajePend.map(claveEnt).join("|")]);
+  useEffect(() => { vistasViaje.current = new Set(); }, [selChofer]);
+  const entTodas = [...entPend, ...entViajePend];
+
   // ── Cuenta ──
   const rendInc = rendPend.filter(r => incRend[r.id] === "incluir");
-  const entInc = entPend.filter(e => incEnt[claveEnt(e)] === "incluir");
+  const entInc = entTodas.filter(e => incEnt[claveEnt(e)] === "incluir");
   const entARS = e => r2(toARS(e.monto, e.moneda || "ARS"));
   const subtotalRend = r2(rendInc.reduce((s, r) => s + saldoRend(r), 0));
   const totalAnt = r2(entInc.reduce((s, e) => s + entARS(e), 0));
@@ -9837,8 +9996,8 @@ function Module6({
       "Queda como documento: las rendiciones y entregas incluidas no vuelven a aparecer.")) return;
 
     const previasRend = rendPend.filter(r => incRend[r.id] === "previa");
-    const previasEnt = entPend.filter(e => incEnt[claveEnt(e)] === "previa");
-    const descEnt = e => ["Anticipo de sueldo", e.formaPago, e.obs].filter(Boolean).join(" · ") +
+    const previasEnt = entTodas.filter(e => incEnt[claveEnt(e)] === "previa");
+    const descEnt = e => [e._viaje ? "Plata de viaje no rendida" : "Anticipo de sueldo", e.formaPago, e.obs].filter(Boolean).join(" · ") +
       (e.moneda && e.moneda !== "ARS" ? " (" + fmtNum(e.monto) + " " + e.moneda + ")" : "");
     const movimientos = [];
     movimientos.push({
@@ -10067,21 +10226,24 @@ function Module6({
       }))));
 
   // Tabla de entregas de sueldo pendientes
-  const tablaEnt = entPend.length === 0
-    ? h("div", { style: { fontSize: 12, color: "var(--text3)" } }, "No hay entregas de sueldo pendientes. (Solo aparecen las entregas marcadas como Sueldo en Plata choferes.)")
+  const tablaEnt = entTodas.length === 0
+    ? h("div", { style: { fontSize: 12, color: "var(--text3)" } }, "No hay entregas pendientes. Aparecen los anticipos de sueldo y la plata de viaje que no entró en ninguna rendición, dentro de las fechas de las rendiciones marcadas.")
     : h("div", { className: "table-wrap" }, h("table", null,
       h("thead", null, h("tr", null,
         h("th", { style: { width: 60 } }, "Incluir"),
         esPrimera && h("th", { style: { width: 90 }, title: ayudaPrevia }, "Ya en saldo ant."),
-        h("th", null, "Fecha"), h("th", null, "Responsable"), h("th", null, "Forma de pago"), h("th", null, "Observaciones"),
+        h("th", null, "Fecha"), h("th", null, "Tipo"), h("th", null, "Responsable"), h("th", null, "Forma de pago"), h("th", null, "Observaciones"),
         thDer("Monto"), thDer("En ARS"))),
-      h("tbody", null, entPend.map(e => {
+      h("tbody", null, entTodas.map(e => {
         const k = claveEnt(e);
         const modo = incEnt[k];
         return h("tr", { key: k, style: estiloFila(modo) },
           h("td", null, check(modo === "incluir", () => marcar(setIncEnt, k, "incluir"), "Descontar en esta liquidación")),
           esPrimera && h("td", null, check(modo === "previa", () => marcar(setIncEnt, k, "previa"), ayudaPrevia)),
           h("td", { style: { whiteSpace: "nowrap" } }, fmtDate(e.fecha)),
+          h("td", { style: { fontSize: 11, whiteSpace: "nowrap" } }, e._viaje
+            ? h("span", { style: { color: "var(--warning)", fontWeight: 600 }, title: "Plata para viaje que no se descontó en ninguna rendición" }, "\u{1F69A} Viaje no rendida")
+            : "\u{1F4BC} Sueldo"),
           h("td", { style: { fontSize: 12 } }, e.responsable || "—"),
           h("td", { style: { fontSize: 12 } }, e.formaPago || "—"),
           h("td", { style: { fontSize: 12, color: "var(--text2)" } }, e.obs || ""),
@@ -10111,7 +10273,7 @@ function Module6({
         filaCuenta("Saldo anterior", conSigno(saldoAnterior)),
         filaCuenta("Rendiciones incluidas (" + rendInc.length + ")", conSigno(subtotalRend)),
         filaCuenta("Básico mensual", conSigno(basicoN)),
-        filaCuenta("Anticipos de sueldo (" + entInc.length + ")", conSigno(-totalAnt)))),
+        filaCuenta("Entregas descontadas (" + entInc.length + ")", conSigno(-totalAnt)))),
       cajaSaldo("Balance", balance)));
 
   const panelPagos = h("div", { className: "card", style: { flex: "1 1 460px", margin: 0 } },
@@ -10172,13 +10334,15 @@ function Module6({
           rendAbiertas.length > 0 && h("div", { className: "alert alert-warning", style: { marginTop: 4 } },
             "⚠️ ", selChofer, " tiene ", rendAbiertas.length === 1 ? "una rendición abierta" : rendAbiertas.length + " rendiciones abiertas",
             " (", rendAbiertas.map(r => r.id).join(", "), "). Hay que cerrarlas para poder liquidarlas."),
-          esPrimera && (rendPend.length > 0 || entPend.length > 0) && h("div", { className: "alert alert-info", style: { marginTop: 4, fontSize: 12 } },
+          esPrimera && (rendPend.length > 0 || entTodas.length > 0) && h("div", { className: "alert alert-info", style: { marginTop: 4, fontSize: 12 } },
             "Primera liquidación de ", selChofer, ": lo que ya estaba contemplado en el saldo anterior marcalo en “Ya en saldo ant.” para que no quede pendiente para siempre."),
           tituloSeccion("\u{1F4CA} Rendiciones cerradas pendientes (" + rendPend.length + ")",
             rendPend.length > 1 && h("button", { className: "btn btn-secondary btn-sm", onClick: () => incluirTodas(setIncRend, rendPend.map(r => r.id)) }, "Incluir todas / ninguna")),
           tablaRend,
-          tituloSeccion("\u{1F4BC} Entregas de sueldo pendientes (" + entPend.length + ")",
-            entPend.length > 1 && h("button", { className: "btn btn-secondary btn-sm", onClick: () => incluirTodas(setIncEnt, entPend.map(claveEnt)) }, "Incluir todas / ninguna")),
+          tituloSeccion("\u{1F4B5} Entregas de plata pendientes (" + entTodas.length + ")",
+            entTodas.length > 1 && h("button", { className: "btn btn-secondary btn-sm", onClick: () => incluirTodas(setIncEnt, entTodas.map(claveEnt)) }, "Incluir todas / ninguna")),
+          rangoViaje && h("div", { style: { fontSize: 11, color: "var(--text3)", margin: "-4px 0 8px" } },
+            "Plata de viaje buscada entre el ", fmtDate(rangoViaje.desde), " y el ", fmtDate(rangoViaje.hasta), " (inicio de la rendición más antigua y llegada de la más reciente marcadas)."),
           tablaEnt,
           h("div", { style: { display: "flex", gap: 16, flexWrap: "wrap", marginTop: 18, alignItems: "stretch" } }, panelCuenta, panelPagos),
           h("div", { style: { display: "flex", justifyContent: "flex-end", marginTop: 16 } },
