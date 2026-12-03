@@ -162,18 +162,72 @@ const sum = (a, f) => a.reduce((s, x) => s + (f ? f(x) : x), 0);
 function agrupar(lista, clave) { const m = new Map(); lista.forEach(x => { const k = clave(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); }); return m; }
 
 // ─── servidor ────────────────────────────────────────────────────────────────
-async function gasCall(action, payload = {}) {
+async function gasCall(action, payload = {}, keepalive = false) {
   const ses = lsGet("sigt_session");
   const p = btoa(unescape(encodeURIComponent(JSON.stringify({ action, ...payload }))));
   const url = `${GAS_URL}?p=${encodeURIComponent(p)}&t=${encodeURIComponent((ses && ses.token) || "")}`;
   try {
-    const r = await fetch(url, { redirect: "follow" });
+    const r = await fetch(url, { redirect: "follow", keepalive });
     const t = await r.text();
     if (!t || t.trim().startsWith("<")) return { ok: false, error: "Respuesta inesperada del servidor." };
     const j = JSON.parse(t);
     if (j && j.sessionExpired) { lsSet("sigt_session", null); j.expired = true; }
     return j;
   } catch (e) { return { ok: false, error: "Sin conexión con el servidor: " + e.message }; }
+}
+
+// ─── registro de uso ─────────────────────────────────────────────────────────
+// Lo que hace cada usuario (menos SOL) queda en la hoja TABLEROS_LOG: qué
+// tablero abre y cuánto tiempo lo mira, cómo agrupa, qué detalle abre, qué
+// busca, ordena o exporta. Se manda en tandas cada minuto y al cerrar la página.
+// El tiempo solo corre con la página a la vista y hasta 2 min después del
+// último movimiento (una pestaña olvidada abierta no suma horas).
+const SIN_REGISTRO = ["SOL"];
+const Uso = { activo: false, cola: [], sesion: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), tab: null, desde: 0, ultimo: Date.now(), periodo: {} };
+const ahoraTxt = () => new Date().toLocaleString("sv-SE");
+function usoEv(e, d, extra) {
+  if (!Uso.activo) return;
+  Uso.cola.push({ t: ahoraTxt(), s: Uso.sesion, e, tab: Uso.tab, d: d == null ? undefined : d, desde: Uso.periodo.desde, hasta: Uso.periodo.hasta, ...(extra || {}) });
+  if (Uso.cola.length >= 10) usoEnviar();
+}
+function usoCortarTiempo() {
+  if (!Uso.tab || !Uso.desde) return;
+  const fin = Math.min(Date.now(), Uso.ultimo + 120000);
+  const seg = Math.round((fin - Uso.desde) / 1000);
+  Uso.desde = 0;
+  if (seg >= 2) usoEv("tiempo", null, { seg });
+}
+function usoTab(t) {
+  if (!Uso.activo) { Uso.tab = t; return; }
+  usoCortarTiempo();
+  Uso.tab = t; Uso.desde = Date.now(); Uso.ultimo = Date.now();
+  usoEv("abre_tablero");
+}
+async function usoEnviar(alCerrar) {
+  while (Uso.cola.length) {
+    const lote = Uso.cola.splice(0, 10);
+    const r = await gasCall("logTableros", { eventos: lote }, !!alCerrar);
+    if (!r || !r.ok) { if (!alCerrar) Uso.cola.unshift(...lote); return; }
+  }
+}
+function usoIniciar(username) {
+  Uso.activo = !SIN_REGISTRO.includes(String(username || "").toUpperCase());
+  if (!Uso.activo || Uso.iniciado) return;
+  Uso.iniciado = true;
+  const mov = () => {
+    const ahora = Date.now();
+    // volvió después de estar inactivo: el tiempo vuelve a correr desde acá
+    if (Uso.tab && !Uso.desde && document.visibilityState === "visible") Uso.desde = ahora;
+    else if (Uso.desde && ahora - Uso.ultimo > 120000) { usoCortarTiempo(); Uso.desde = ahora; }
+    Uso.ultimo = ahora;
+  };
+  ["mousemove", "keydown", "scroll", "click", "touchstart"].forEach(ev => window.addEventListener(ev, mov, { passive: true }));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") { usoCortarTiempo(); usoEnviar(true); }
+    else { Uso.desde = Date.now(); Uso.ultimo = Date.now(); }
+  });
+  window.addEventListener("pagehide", () => { usoCortarTiempo(); usoEv("sale"); usoEnviar(true); });
+  setInterval(() => { usoCortarTiempo(); if (Uso.tab && document.visibilityState === "visible" && Date.now() - Uso.ultimo < 120000) Uso.desde = Date.now(); usoEnviar(); }, 60000);
 }
 
 // ─── cotizaciones ────────────────────────────────────────────────────────────
@@ -405,9 +459,9 @@ function Tabla({ cols, filas, orden, total, onRow, csv, alto }) {
     return [...filas].sort((a, b) => { const x = val(a), y = val(b); const r = (typeof x === "number" && typeof y === "number") ? x - y : String(x ?? "").localeCompare(String(y ?? ""), "es"); return o.d === "asc" ? r : -r; });
   }, [filas, o, cols]);
   return html`<div>
-    ${csv && html`<div style=${{ textAlign: "right", marginBottom: 6 }}><button class="btn" onClick=${() => aCSV(csv, cols, lista)}>Exportar CSV</button></div>`}
+    ${csv && html`<div style=${{ textAlign: "right", marginBottom: 6 }}><button class="btn" onClick=${() => { usoEv("exporta", csv); aCSV(csv, cols, lista); }}>Exportar CSV</button></div>`}
     <div class="tw" style=${alto ? { maxHeight: alto } : null}><table>
-      <thead><tr>${cols.map(c => html`<th class=${c.n ? "n" : ""} onClick=${() => setO(o && o.k === c.k ? { k: c.k, d: o.d === "asc" ? "desc" : "asc" } : { k: c.k, d: c.n ? "desc" : "asc" })}>${c.t}${o && o.k === c.k ? (o.d === "asc" ? " ▲" : " ▼") : ""}</th>`)}</tr></thead>
+      <thead><tr>${cols.map(c => html`<th class=${c.n ? "n" : ""} onClick=${() => { const nuevo = o && o.k === c.k ? { k: c.k, d: o.d === "asc" ? "desc" : "asc" } : { k: c.k, d: c.n ? "desc" : "asc" }; usoEv("ordena", (csv ? csv + ": " : "") + c.t + " " + nuevo.d); setO(nuevo); }}>${c.t}${o && o.k === c.k ? (o.d === "asc" ? " ▲" : " ▼") : ""}</th>`)}</tr></thead>
       <tbody>${lista.length === 0 ? html`<tr><td colspan=${cols.length} class="dim">Sin datos en el período.</td></tr>` :
         lista.map((f, i) => html`<tr key=${i} class=${onRow ? "click" : ""} onClick=${onRow ? () => onRow(f) : null}>${cols.map(c => { const v = c.v ? c.v(f) : f[c.k]; return html`<td class=${(c.n ? "n " : "") + (c.cls ? c.cls(v, f) : "")}>${c.f ? c.f(v, f) : (v ?? "—")}</td>`; })}</tr>`)}</tbody>
       ${total && html`<tfoot><tr>${cols.map(c => html`<td class=${c.n ? "n" : ""}>${total[c.k] != null ? (c.f ? c.f(total[c.k], total) : total[c.k]) : ""}</td>`)}</tr></tfoot>`}
@@ -562,8 +616,8 @@ function Viajes({ M, enRango, inclAbiertas }) {
     <h2>Rentabilidad por viaje — operación propia</h2>
     <div class="toolbar">
       <span class="ctl">Agrupar por</span>
-      ${DIMENSIONES.map(d => html`<button class=${"tab" + (dim === d.k ? " on" : "")} onClick=${() => { setDim(d.k); setSel(null); }}>${d.t}</button>`)}
-      ${conUnidad && html`<label class="ctl"><input type="checkbox" checked=${ggUnidad} onChange=${e => setGgUnidad(e.target.checked)} /> restar gastos generales cargados con su patente</label>`}
+      ${DIMENSIONES.map(d => html`<button class=${"tab" + (dim === d.k ? " on" : "")} onClick=${() => { usoEv("agrupa", d.t); setDim(d.k); setSel(null); }}>${d.t}</button>`)}
+      ${conUnidad && html`<label class="ctl"><input type="checkbox" checked=${ggUnidad} onChange=${e => { usoEv("gastos_unidad", e.target.checked ? "si" : "no"); setGgUnidad(e.target.checked); }} /> restar gastos generales cargados con su patente</label>`}
     </div>
     <div class="nota">Margen = ingreso − chofer − combustible − gastos de ruta − extra costos${conUnidad && ggUnidad ? " − gastos generales con esa patente" : ""}. Antes de básicos y gastos generales de la empresa. <span class="tag">≈</span> = incluye algún valor estimado. Click en una fila para ver sus tramos.</div>
     <div class="kpis">
@@ -577,7 +631,7 @@ function Viajes({ M, enRango, inclAbiertas }) {
       <div class="card"><h3>Peores márgenes</h3><${Barras} fmt=${usd} color="var(--s2)" items=${peores.map(g => ({ l: g.g, v: g.margen, s: pct(g.mpct) }))} /></div>
     </div>
     <div class="card" style=${{ marginTop: 16 }}><h3>Detalle</h3>
-      <${Tabla} key=${dim} csv=${"rentabilidad_por_" + dim} filas=${grupos} total=${T} orden=${{ k: "margen", d: "desc" }} onRow=${r => setSel(r)} cols=${cols} />
+      <${Tabla} key=${dim} csv=${"rentabilidad_por_" + dim} filas=${grupos} total=${T} orden=${{ k: "margen", d: "desc" }} onRow=${r => { usoEv("detalle", DIMENSIONES.find(d => d.k === dim).t + ": " + r.g); setSel(r); }} cols=${cols} />
     </div>
     ${sel && html`<div class="card"><div class="toolbar"><h3 style=${{ margin: 0 }}>Tramos de ${sel.g}</h3><span class="sp"></span><button class="btn" onClick=${() => setSel(null)}>Cerrar</button></div>
       <${Tabla} csv="tramos" filas=${sel.lista} orden=${{ k: "fecha", d: "desc" }} cols=${[
@@ -617,8 +671,8 @@ function Combustible({ M, enRango, meses }) {
   const fueraRango = tipo === "GASOIL" ? rs.filter(r => r.cons < 20 || r.cons > 60) : [];
   return html`<div>
     <h2>Consumo de combustible</h2>
-    <div class="toolbar"><button class=${"tab" + (tipo === "GASOIL" ? " on" : "")} onClick=${() => setTipo("GASOIL")}>Gasoil (litros)</button>
-      <button class=${"tab" + (tipo === "GNC" ? " on" : "")} onClick=${() => setTipo("GNC")}>GNC (m³)</button></div>
+    <div class="toolbar"><button class=${"tab" + (tipo === "GASOIL" ? " on" : "")} onClick=${() => { usoEv("combustible_tipo", "GASOIL"); setTipo("GASOIL"); }}>Gasoil (litros)</button>
+      <button class=${"tab" + (tipo === "GNC" ? " on" : "")} onClick=${() => { usoEv("combustible_tipo", "GNC"); setTipo("GNC"); }}>GNC (m³)</button></div>
     <div class="nota">Cargas de la hoja COMBUSTIBLE por fecha de carga. El consumo se calcula por rendición: ${u} cargados ÷ km recorridos (odómetro; si falta, km reales cargados) × 100.</div>
     <div class="kpis">
       <${Kpi} l=${"Cantidad cargada"} v=${num(cant) + " " + u} s=${cs.length + " cargas"} />
@@ -659,6 +713,8 @@ function Combustible({ M, enRango, meses }) {
 // ═════════════════════════════════════════════════════════════════════════════
 function GastosGenerales({ M, enRango, meses }) {
   const [q, setQ] = useState("");
+  // la búsqueda se registra cuando se deja de escribir
+  useEffect(() => { if (!q.trim()) return; const t = setTimeout(() => usoEv("busca", q.trim()), 1500); return () => clearTimeout(t); }, [q]);
   const g = M.gg.filter(x => enRango(x.mes) && (!q || (x.tipo + " " + x.obs + " " + x.patente + " " + x.chofer + " " + x.responsable).toUpperCase().includes(q.toUpperCase())));
   const tot = sum(g, x => x.usd);
   const por = (clave, vacio) => [...agrupar(g, x => clave(x) || vacio)].map(([k, l]) => ({ l: k, v: sum(l, x => x.usd), s: l.length + "" })).sort((a, b) => b.v - a.v);
@@ -793,6 +849,70 @@ function Calidad({ M, enRango, meses }) {
 // ═════════════════════════════════════════════════════════════════════════════
 // APP
 // ═════════════════════════════════════════════════════════════════════════════
+// ═════════════════════════════════════════════════════════════════════════════
+// USO DE LOS TABLEROS (solo SOL): qué miran los demás, para saber dónde poner
+// el foco. Lee la hoja TABLEROS_LOG.
+// ═════════════════════════════════════════════════════════════════════════════
+const NOMBRE_TAB = { resumen: "Resumen", viajes: "Rentabilidad por viaje", comb: "Combustible", gg: "Gastos generales", act: "Actividad", cal: "Calidad de datos" };
+const NOMBRE_EV = { ingreso: "Ingresos a la app", abre_tablero: "Tableros abiertos", agrupa: "Cambios de agrupación", detalle: "Detalles abiertos", busca: "Búsquedas",
+  ordena: "Ordenamientos", exporta: "Exportaciones CSV", periodo: "Cambios de período", abiertas: "Incluir abiertas", combustible_tipo: "Gasoil / GNC", gastos_unidad: "G. grales. por unidad", recargar: "Recargas", sale: "Salidas" };
+function UsoTableros() {
+  const [log, setLog] = useState(null), [err, setErr] = useState(""), [user, setUser] = useState("");
+  async function leer() {
+    setErr(""); setLog(null);
+    const r = await gasCall("getLogTableros");
+    if (!r.ok) { setErr(r.error || "No se pudo leer"); return; }
+    setLog((r.data || []).map(x => ({ ...x, fecha: String(x.fechaCliente || "").replace(/^'/, ""), seg: Number(x.segundos) || 0, det: String(x.detalle || "") })));
+  }
+  useEffect(() => { leer(); }, []);
+  if (err) return html`<div><h2>Uso de los tableros</h2><div class="card"><div class="err">${err}</div>
+    <div class="nota">Si dice que la acción no existe: falta publicar la nueva versión del backend (Implementar → Administrar implementaciones → Nueva versión). Desde ahí empieza a registrarse.</div>
+    <button class="btn" onClick=${leer}>Reintentar</button></div></div>`;
+  if (!log) return html`<div class="center">Leyendo el registro…</div>`;
+  const usuarios = [...new Set(log.map(x => x.usuario))].sort();
+  const L = log.filter(x => !user || x.usuario === user);
+  const tiempos = L.filter(x => x.evento === "tiempo");
+  const totalSeg = sum(tiempos, x => x.seg);
+  const sesiones = [...agrupar(L, x => x.sesion)].map(([s, l]) => {
+    const fechas = l.map(x => x.fecha).filter(Boolean).sort();
+    const tabs = [...new Set(l.filter(x => x.evento === "abre_tablero").map(x => NOMBRE_TAB[x.tablero] || x.tablero))];
+    return { s, usuario: l[0].usuario, inicio: fechas[0] || "", fin: fechas[fechas.length - 1] || "", seg: sum(l.filter(x => x.evento === "tiempo"), x => x.seg), tabs: tabs.join(", "), acciones: l.filter(x => !["tiempo", "abre_tablero", "ingreso", "sale"].includes(x.evento)).length };
+  }).sort((a, b) => a.inicio < b.inicio ? 1 : -1);
+  const porTab = [...agrupar(tiempos, x => x.tablero)].map(([k, l]) => ({ l: NOMBRE_TAB[k] || k, v: sum(l, x => x.seg) / 60, s: pct(totalSeg ? sum(l, x => x.seg) / totalSeg * 100 : null) })).sort((a, b) => b.v - a.v);
+  const contar = (ev) => [...agrupar(L.filter(x => x.evento === ev && x.det), x => x.det)].map(([k, l]) => ({ l: k, v: l.length })).sort((a, b) => b.v - a.v);
+  const minutos = s => s >= 3600 ? nf1.format(s / 3600) + " h" : nf0.format(s / 60) + " min";
+  const porDia = [...agrupar(tiempos, x => x.fecha.slice(0, 10))].map(([k, l]) => ({ d: k, seg: sum(l, x => x.seg) })).sort((a, b) => a.d < b.d ? -1 : 1).slice(-30);
+  const Lista = ({ t, ev }) => { const it = contar(ev); return html`<div class="card"><h3>${t}</h3>${it.length ? html`<${Barras} items=${it.slice(0, 12)} color="var(--s5)" />` : html`<div class="dim">Todavía nada.</div>`}</div>`; };
+  return html`<div>
+    <div class="toolbar"><h2 style=${{ margin: 0 }}>Uso de los tableros</h2><span class="sp"></span>
+      <label class="ctl">Usuario <select value=${user} onChange=${e => setUser(e.target.value)}><option value="">Todos</option>${usuarios.map(u => html`<option value=${u}>${u}</option>`)}</select></label>
+      <button class="btn" onClick=${leer}>↻</button></div>
+    <div class="nota">Se registra lo que hace cada usuario menos SOL, en la hoja TABLEROS_LOG. El tiempo cuenta solo con la página a la vista y hasta 2 minutos después del último movimiento. Este registro no depende del filtro de meses.</div>
+    <div class="kpis">
+      <${Kpi} l="Sesiones" v=${num(sesiones.length)} s=${sesiones[0] ? "última: " + sesiones[0].inicio.slice(0, 16) : "—"} />
+      <${Kpi} l="Tiempo mirando tableros" v=${minutos(totalSeg)} s=${sesiones.length ? "promedio " + minutos(totalSeg / sesiones.length) + " por sesión" : ""} />
+      <${Kpi} l="Tablero más mirado" v=${porTab[0] ? porTab[0].l : "—"} s=${porTab[0] ? porTab[0].s + " del tiempo" : ""} />
+      <${Kpi} l="Acciones" v=${num(L.filter(x => !["tiempo", "abre_tablero", "ingreso", "sale"].includes(x.evento)).length)} s="agrupar, abrir detalles, buscar, ordenar, exportar" />
+    </div>
+    <div class="grid2">
+      <div class="card"><h3>Tiempo por tablero (minutos)</h3>${porTab.length ? html`<${Barras} items=${porTab} fmt=${v => nf1.format(v)} color="var(--s1)" />` : html`<div class="dim">Todavía nada.</div>`}</div>
+      <div class="card"><h3>Minutos por día (últimos 30 con uso)</h3>${porDia.length ? html`<${Barras} items=${porDia.map(d => ({ l: d.d, v: d.seg / 60 }))} fmt=${v => nf1.format(v)} color="var(--s1)" />` : html`<div class="dim">Todavía nada.</div>`}</div>
+      <${Lista} t="Cómo agrupa la rentabilidad" ev="agrupa" />
+      <${Lista} t="Qué detalles abre" ev="detalle" />
+      <${Lista} t="Qué busca en gastos generales" ev="busca" />
+      <${Lista} t="Qué exporta" ev="exporta" />
+      <${Lista} t="Por qué columnas ordena" ev="ordena" />
+      <${Lista} t="Qué períodos mira" ev="periodo" />
+    </div>
+    <div class="card" style=${{ marginTop: 16 }}><h3>Sesiones</h3>
+      <${Tabla} csv="uso_sesiones" filas=${sesiones} cols=${[{ k: "inicio", t: "Inicio" }, { k: "fin", t: "Último evento" }, { k: "usuario", t: "Usuario" }, { k: "seg", t: "Tiempo", n: 1, f: minutos }, { k: "tabs", t: "Tableros que abrió" }, { k: "acciones", t: "Acciones", n: 1, f: num }]} />
+    </div>
+    <div class="card"><h3>Registro completo</h3>
+      <${Tabla} csv="uso_registro" alto="400px" filas=${L} orden=${{ k: "fecha", d: "desc" }} cols=${[{ k: "fecha", t: "Fecha" }, { k: "usuario", t: "Usuario" }, { k: "evento", t: "Evento", f: v => NOMBRE_EV[v] || v }, { k: "tablero", t: "Tablero", f: v => NOMBRE_TAB[v] || v || "—" }, { k: "det", t: "Detalle" }, { k: "seg", t: "Seg.", n: 1, f: v => v || "" }, { k: "desde", t: "Desde", f: v => String(v || "").replace(/^'/, "") }, { k: "hasta", t: "Hasta", f: v => String(v || "").replace(/^'/, "") }]} />
+    </div>
+  </div>`;
+}
+
 function Login({ onOk, msg }) {
   const [u, setU] = useState(""), [p, setP] = useState(""), [err, setErr] = useState(msg || ""), [busy, setBusy] = useState(false);
   async function enviar(e) {
@@ -838,8 +958,15 @@ function App() {
     setPaso("Bajando cotizaciones…");
     const f = await cargarCotizaciones([...anios].filter(a => a >= "2024").sort());
     setFx(f); setRaw(d); setPaso("");
+    if (!Uso.iniciado) {
+      usoIniciar(ses.username);
+      usoEv("ingreso", window.innerWidth + "x" + window.innerHeight);
+      usoTab(tab === "uso" ? "resumen" : tab);
+    }
   }
   useEffect(() => { if (ses && USUARIOS_TABLEROS.includes(ses.username)) cargar(); }, [ses]);
+  useEffect(() => { Uso.periodo = { desde, hasta }; }, [desde, hasta]);
+  function irA(k) { setTab(k); usoTab(k); }
 
   const M = useMemo(() => raw && fx ? construirModelo(raw, fx) : null, [raw, fx]);
   const todosMeses = useMemo(() => {
@@ -861,12 +988,12 @@ function App() {
   return html`<div>
     <div class="top">
       <div class="brand">SIGT <small>Tableros</small></div>
-      <div class="tabs">${TABS.map(([k, t]) => html`<button class=${"tab" + (tab === k ? " on" : "")} onClick=${() => setTab(k)}>${t}${k === "cal" && (M.calidad.tramosSinRendir.length + M.calidad.viajesSinFactura.length) ? html`<span class="tag w">!</span>` : ""}</button>`)}</div>
+      <div class="tabs">${TABS.concat(ses.username === "SOL" ? [["uso", "Uso de tableros"]] : []).map(([k, t]) => html`<button class=${"tab" + (tab === k ? " on" : "")} onClick=${() => irA(k)}>${t}${k === "cal" && (M.calidad.tramosSinRendir.length + M.calidad.viajesSinFactura.length) ? html`<span class="tag w">!</span>` : ""}</button>`)}</div>
       <span class="sp"></span>
-      <label class="ctl">Desde <select value=${desde} onChange=${e => setDesde(e.target.value)}>${todosMeses.map(m => html`<option value=${m}>${mesLabel(m)}</option>`)}</select></label>
-      <label class="ctl">Hasta <select value=${hasta} onChange=${e => setHasta(e.target.value)}>${todosMeses.map(m => html`<option value=${m}>${mesLabel(m)}</option>`)}</select></label>
-      ${(tab === "resumen" || tab === "viajes") && html`<label class="ctl" title="Las rendiciones abiertas pueden cambiar"><input type="checkbox" checked=${inclAbiertas} onChange=${e => setInclAbiertas(e.target.checked)} /> incluir rendiciones abiertas</label>`}
-      <button class="btn" onClick=${cargar} title="Volver a leer los datos">↻</button>
+      <label class="ctl">Desde <select value=${desde} onChange=${e => { Uso.periodo = { desde: e.target.value, hasta }; usoEv("periodo", mesLabel(e.target.value) + " a " + mesLabel(hasta)); setDesde(e.target.value); }}>${todosMeses.map(m => html`<option value=${m}>${mesLabel(m)}</option>`)}</select></label>
+      <label class="ctl">Hasta <select value=${hasta} onChange=${e => { Uso.periodo = { desde, hasta: e.target.value }; usoEv("periodo", mesLabel(desde) + " a " + mesLabel(e.target.value)); setHasta(e.target.value); }}>${todosMeses.map(m => html`<option value=${m}>${mesLabel(m)}</option>`)}</select></label>
+      ${(tab === "resumen" || tab === "viajes") && html`<label class="ctl" title="Las rendiciones abiertas pueden cambiar"><input type="checkbox" checked=${inclAbiertas} onChange=${e => { usoEv("abiertas", e.target.checked ? "si" : "no"); setInclAbiertas(e.target.checked); }} /> incluir rendiciones abiertas</label>`}
+      <button class="btn" onClick=${() => { usoEv("recargar"); cargar(); }} title="Volver a leer los datos">↻</button>
       <button class="btn" onClick=${() => setTema(tema === "dark" ? "light" : "dark")} title="Cambiar tema">${tema === "dark" ? "☀" : "☾"}</button>
       <span class="ctl">${ses.username}</span>
     </div>
@@ -879,6 +1006,7 @@ function App() {
       ${tab === "gg" && html`<${GastosGenerales} M=${M} enRango=${enRango} meses=${meses} />`}
       ${tab === "act" && html`<${Actividad} M=${M} raw=${raw} enRango=${enRango} />`}
       ${tab === "cal" && html`<${Calidad} M=${M} enRango=${enRango} meses=${meses} />`}
+      ${tab === "uso" && ses.username === "SOL" && html`<${UsoTableros} />`}
       <div class="nota" style=${{ marginTop: 24 }}>${fuentes}</div>
     </main>
   </div>`;
