@@ -537,6 +537,71 @@ function lsRemove(k) {
   } catch {}
 }
 
+// ─── FILTROS QUE DURAN LO QUE LA SESION ─────────────────────────────────────
+// Los filtros de todos los modulos se guardan en el navegador junto con el
+// token de la sesion: sobreviven a guardar, cambiar de pantalla o recargar la
+// pagina, y se descartan solos cuando el token cambia (nuevo login, sesion
+// vencida o cierre de sesion). Solo se van si se sacan uno por uno o con el
+// boton "Limpiar filtros" de la barra superior (limpia el modulo abierto).
+// Cada clave es "m<modulo>.<nombre>"; solo se guarda lo distinto del valor
+// inicial, asi "hay filtros" = hay alguna clave del modulo.
+const FILTROS_LS = "sigt_filtros_v1";
+const _filtrosSubs = new Set();
+const FiltroCtx = React.createContext("m0");
+function _tokenSesion() {
+  try { const ss = JSON.parse(localStorage.getItem("sigt_session") || "null"); return (ss && ss.token) || ""; } catch (e) { return ""; }
+}
+function filtrosLeer() {
+  try {
+    const x = JSON.parse(localStorage.getItem(FILTROS_LS) || "null");
+    const t = _tokenSesion();
+    return x && t && x.token === t && x.data && typeof x.data === "object" ? x.data : {};
+  } catch (e) { return {}; }
+}
+function filtrosEscribir(data) {
+  lsSet(FILTROS_LS, { token: _tokenSesion(), data });
+  _filtrosSubs.forEach(f => { try { f(); } catch (e) {} });
+}
+function filtrosDelModulo(pref) {
+  const d = filtrosLeer();
+  return Object.keys(d).filter(k => k.indexOf(pref + ".") === 0).length;
+}
+function limpiarFiltrosModulo(pref) {
+  const d = { ...filtrosLeer() };
+  Object.keys(d).forEach(k => { if (k.indexOf(pref + ".") === 0) delete d[k]; });
+  filtrosEscribir(d);
+}
+// Igual que useState, pero el valor queda guardado con la sesion.
+function useFiltro(nombre, inicial) {
+  const pref = React.useContext(FiltroCtx);
+  const clave = pref + "." + nombre;
+  const iniRef = useRef(inicial);
+  const [valor, setValor] = useState(() => {
+    const d = filtrosLeer();
+    return Object.prototype.hasOwnProperty.call(d, clave) ? d[clave] : inicial;
+  });
+  const valorRef = useRef(valor);
+  valorRef.current = valor;
+  useEffect(() => {
+    const f = () => {
+      const d = filtrosLeer();
+      const nv = Object.prototype.hasOwnProperty.call(d, clave) ? d[clave] : iniRef.current;
+      if (JSON.stringify(nv) !== JSON.stringify(valorRef.current)) { valorRef.current = nv; setValor(nv); }
+    };
+    _filtrosSubs.add(f);
+    return () => { _filtrosSubs.delete(f); };
+  }, [clave]);
+  const set = useCallback(v => {
+    const nv = typeof v === "function" ? v(valorRef.current) : v;
+    valorRef.current = nv;
+    setValor(nv);
+    const d = { ...filtrosLeer() };
+    if (JSON.stringify(nv) === JSON.stringify(iniRef.current)) delete d[clave]; else d[clave] = nv;
+    filtrosEscribir(d);
+  }, [clave]);
+  return [valor, set];
+}
+
 // FIX: parseDate — convierte cualquier representación de fecha a un objeto Date válido.
 // Maneja todos los formatos que pueden llegar del backend GAS o de los inputs:
 //   "2025-03-17"              → ISO date (input type=date)
@@ -1920,13 +1985,15 @@ function DataTable({
   ordenInicial = null,
   // Campo que desempata cuando dos filas comparten la fecha: el momento de
   // carga. Si la tabla lo guarda con otro nombre, se pasa por prop.
-  desempate = "createdAt"
+  desempate = "createdAt",
+  // Nombre con el que se guardan sus filtros; si falta, sale de las columnas
+  filtroId = null
 }) {
   const [sortKey, setSortKey] = useState(ordenInicial ? ordenInicial.key : null);
   const [sortDir, setSortDir] = useState(ordenInicial ? (ordenInicial.dir || "desc") : "asc");
   const [tablaRef, tablaAlto] = useAltoHastaElPie(llenarPantalla);
   // Filtros de columna estilo Excel: { key: [valores] }; null/ausente = sin filtro
-  const [colFilters, setColFilters] = useState({});
+  const [colFilters, setColFilters] = useFiltro("tabla:" + (filtroId || (columns || []).map(c => c.key).join(",")), {});
   const [openFilter, setOpenFilter] = useState(null);
 
   // Texto que se muestra/filtra para una celda (usa exportValue si existe, si no el valor crudo)
@@ -2546,6 +2613,7 @@ function App() {
 
   // Cierra la sesión: borra el token del localStorage y resetea el estado.
   function handleLogout() {
+    lsRemove(FILTROS_LS);
     lsSet("sigt_session", null);
     setSession(null);
     setMustChangePw(false);
@@ -2610,7 +2678,8 @@ function App() {
   return /*#__PURE__*/React.createElement("div", {
     className: "app"
   }, /*#__PURE__*/React.createElement(TopBar, {
-    onLogout: handleLogout
+    onLogout: handleLogout,
+    moduloActivo: moduloActivo
   }), /*#__PURE__*/React.createElement("div", {
     className: "body"
   }, /*#__PURE__*/React.createElement(Sidebar, {
@@ -2631,7 +2700,7 @@ function App() {
     }
   }), /*#__PURE__*/React.createElement("main", {
     className: "main"
-  }, dropdowns ? /*#__PURE__*/React.createElement(ModuleRenderer, {
+  }, dropdowns ? /*#__PURE__*/React.createElement(FiltroCtx.Provider, { value: "m" + moduloActivo }, /*#__PURE__*/React.createElement(ModuleRenderer, {
     moduleId: moduloActivo,
     onPermisosCambiados: refrescarPermisos,
     session: session,
@@ -2640,7 +2709,7 @@ function App() {
     notif: notif,
     selPatenteFletero: selPatenteFletero,
     onFleteroPatentes: setFleteroPatentes
-  }) : /*#__PURE__*/React.createElement("div", {
+  })) : /*#__PURE__*/React.createElement("div", {
     style: {
       padding: 32,
       textAlign: "center",
@@ -2660,8 +2729,18 @@ function App() {
 // los tres círculos de control a la derecha (rojo=cerrar sesión, amarillo y verde decorativos).
 // El botón rojo llama a onLogout, que borra la sesión y vuelve a la pantalla de login.
 function TopBar({
-  onLogout
+  onLogout,
+  moduloActivo
 }) {
+  // Cantidad de filtros activos del modulo abierto (se actualiza al cambiarlos)
+  const pref = "m" + moduloActivo;
+  const [nFiltros, setNFiltros] = useState(() => filtrosDelModulo(pref));
+  useEffect(() => {
+    const f = () => setNFiltros(filtrosDelModulo(pref));
+    f();
+    _filtrosSubs.add(f);
+    return () => { _filtrosSubs.delete(f); };
+  }, [pref]);
   return /*#__PURE__*/React.createElement("div", {
     className: "topbar"
   }, /*#__PURE__*/React.createElement("div", {
@@ -2678,8 +2757,15 @@ function TopBar({
       color: "var(--text2)"
     }
   }, "Sistema Integral de Gestión de Transporte")), /*#__PURE__*/React.createElement("div", {
-    className: "wm-btns"
+    className: "wm-btns",
+    style: { alignItems: "center" }
   }, /*#__PURE__*/React.createElement("button", {
+    className: "btn btn-secondary btn-sm",
+    style: { marginRight: 10, opacity: nFiltros ? 1 : .5 },
+    onClick: () => limpiarFiltrosModulo(pref),
+    disabled: !nFiltros,
+    title: nFiltros ? "Quitar todos los filtros de este módulo" : "No hay filtros activos en este módulo"
+  }, "\u{1F9F9} Limpiar filtros", nFiltros ? " (" + nFiltros + ")" : ""), /*#__PURE__*/React.createElement("button", {
     className: "wm-btn close",
     title: "Cerrar sesión",
     onClick: onLogout
@@ -3746,12 +3832,16 @@ function Module1({
   const [loading, setLoading] = useState(true);
   const [histView, setHistView] = useState(false);
   const [expandido, setExpandido] = useState(null); // FIX 4 — viaje con tramos desplegados
-  // Filtros de columna estilo Excel: { colKey: [valores] } — [] = sin filtro
-  const [colFilters, setColFilters] = useState({});
+  // Filtros de columna estilo Excel: { colKey: [valores] } — [] = sin filtro.
+  // Activos e historial guardan cada uno los suyos (las columnas son otras).
+  const [filtrosActivos, setFiltrosActivos] = useFiltro("viajes:activos", {});
+  const [filtrosHist, setFiltrosHist] = useFiltro("viajes:historial", {});
   const [sortCol, setSortCol] = useState("fecha"); // regla general: lo mas reciente primero
   const [sortDir, setSortDir] = useState("desc"); // lo mas reciente primero
   const [openFilter, setOpenFilter] = useState(null);
   const [seguimiento, setSeguimiento] = useState(false);
+  const colFilters = histView ? filtrosHist : filtrosActivos;
+  const setColFilters = histView ? setFiltrosHist : setFiltrosActivos;
   // Facturacion: en el historial, los viajes ya facturados van con fondo verde
   const [facturas, setFacturas] = useState([]);
   const facturado = useMemo(() => {
@@ -3983,7 +4073,6 @@ function Module1({
     className: "btn btn-secondary btn-sm",
     onClick: () => {
       setHistView(!histView);
-      setColFilters({});
       setOpenFilter(null);
       setSortCol(null);
     }
@@ -8252,11 +8341,11 @@ function Module5({
   const estadosEnVueloRef = useRef(new Set());
 
   // R10: Filtro por fecha relativa
-  const [filtTipoFecha, setFiltTipoFecha] = useState("fcCliente"); // "fcCliente"|"fcFletero1"
-  const [filtVerif, setFiltVerif] = useState("todas"); // FIX 4: "todas"|"verificadas"|"sin_verificar"
-  const [filtTextoFC, setFiltTextoFC] = useState(""); // FIX 4 — buscar por N° de factura
-  const [filtDesde, setFiltDesde] = useState("");
-  const [filtHasta, setFiltHasta] = useState("");
+  const [filtTipoFecha, setFiltTipoFecha] = useFiltro("fac:tipoFecha", "fcCliente"); // "fcCliente"|"fcFletero1"
+  const [filtVerif, setFiltVerif] = useFiltro("fac:verif", "todas"); // FIX 4: "todas"|"verificadas"|"sin_verificar"
+  const [filtTextoFC, setFiltTextoFC] = useFiltro("fac:texto", ""); // FIX 4 — buscar por N° de factura
+  const [filtDesde, setFiltDesde] = useFiltro("fac:desde", "");
+  const [filtHasta, setFiltHasta] = useFiltro("fac:hasta", "");
   useEffect(() => {
     loadAll();
   }, []);
