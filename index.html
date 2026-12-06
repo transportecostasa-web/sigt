@@ -2094,14 +2094,7 @@ function DataTable({
     }
   }, /*#__PURE__*/React.createElement("div", {
     style: { flex: 1, minWidth: 40 }
-  }), hasActiveFilters && /*#__PURE__*/React.createElement("button", {
-    className: "btn btn-secondary btn-sm",
-    onClick: clearAllFilters,
-    style: {
-      fontSize: 12,
-      whiteSpace: "nowrap"
-    }
-  }, "✕ Limpiar filtros"), /*#__PURE__*/React.createElement("span", {
+  }), /*#__PURE__*/React.createElement("span", {
     style: {
       fontSize: 11,
       color: "var(--text3)",
@@ -4088,12 +4081,7 @@ function Module1({
     dropdowns: dropdowns,
     onClose: () => setSeguimiento(false)
   }),
-  // Botón global para limpiar todos los filtros de columna activos
-  hayFiltros && /*#__PURE__*/React.createElement("button", {
-    className: "btn btn-secondary btn-sm",
-    onClick: () => setColFilters({}),
-    title: "Quitar todos los filtros de columna"
-  }, "✕ Limpiar filtros"),
+  // Los filtros se limpian con el boton de la barra superior (igual en todos los modulos)
   !histView && canEdit && /*#__PURE__*/React.createElement("button", {
     className: "btn btn-primary btn-sm",
     onClick: () => {
@@ -4153,7 +4141,7 @@ function Module1({
   }))), /*#__PURE__*/React.createElement("tbody", null, shown.length === 0 ? /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
     colSpan: 16,
     style: { textAlign: "center", color: "var(--text3)", padding: 18, fontSize: 12 }
-  }, "Sin resultados para los filtros aplicados. Usá \u2715 Limpiar filtros o destildá valores en los encabezados.")) : shown.map(t => {
+  }, "Sin resultados para los filtros aplicados. Usá \u{1F9F9} Limpiar filtros (arriba) o destildá valores en los encabezados.")) : shown.map(t => {
     const totalKm = (t.segments || []).reduce((s, sg) => s + Number(sg.kmPrevistos || 0), 0);
     const diasAbierto = diasDeViaje(t);
     const nTramos = nT(t);
