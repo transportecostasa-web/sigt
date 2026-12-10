@@ -1196,7 +1196,8 @@ const _cache = {
   facturacion: null,
   rrhh: null,
   gastosGenerales: null,
-  fleterosLiq: null
+  fleterosLiq: null,
+  sueldosAdmin: null
 };
 
 // Invalida una o varias claves del caché para forzar recarga en la próxima consulta.
@@ -9775,8 +9776,167 @@ function FacturaForm({
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // MODULE 6 — RRHH
+// Dos submodulos: CHOFERES (liquidacion por cuenta corriente) y ADMINISTRATIVOS
+// (sueldos de los COLABORADORES).
 // ═══════════════════════════════════════════════════════════════════════════════
-function Module6({
+function Module6(props) {
+  const h = React.createElement;
+  const [sub, setSub] = useState(() => {
+    try { return localStorage.getItem("sigt_rrhh_sub") || "choferes"; } catch (e) { return "choferes"; }
+  });
+  const elegir = v => { setSub(v); try { localStorage.setItem("sigt_rrhh_sub", v); } catch (e) {} };
+  const pestania = (v, txt) => h("button", {
+    className: "btn btn-sm " + (sub === v ? "btn-primary" : "btn-secondary"),
+    onClick: () => elegir(v)
+  }, txt);
+  return h(React.Fragment, null,
+    h("div", { style: { display: "flex", gap: 8, padding: "16px 24px 0" } },
+      pestania("choferes", "\u{1F69A} Choferes"),
+      pestania("administrativos", "\u{1F4BC} Administrativos")),
+    sub === "administrativos" ? h(SueldosAdmin, { key: "adm", ...props }) : h(Module6Choferes, { key: "chof", ...props }));
+}
+
+// ── RRHH > ADMINISTRATIVOS ── sueldos pagados a los COLABORADORES.
+// Cada pago es una fila de la hoja SUELDOS_ADMIN. No se borra: se anula con
+// motivo. El id se fija al abrir el formulario: un reintento no duplica.
+function SueldosAdmin({ session, canEdit, dropdowns, notif }) {
+  const h = React.createElement;
+  const MESES = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"];
+  const CONCEPTOS = ["SUELDO", "ANTICIPO", "AGUINALDO", "VACACIONES", "OTRO"];
+  const hoy = new Date();
+  const periodoDe = d => MESES[d.getMonth()] + " " + d.getFullYear();
+  // Periodos ofrecidos: el mes siguiente, el actual y los 12 anteriores
+  const periodos = useMemo(() => {
+    const out = [];
+    for (let i = -1; i <= 12; i++) out.push(periodoDe(new Date(hoy.getFullYear(), hoy.getMonth() - i, 1)));
+    return out;
+  }, []);
+  const colaboradores = (dropdowns && dropdowns.COLABORADORES) || [];
+  const formas = (dropdowns && dropdowns.FORMAS_PAGO && dropdowns.FORMAS_PAGO.length) ? dropdowns.FORMAS_PAGO : ["EFECTIVO", "TRANSFERENCIA", "CHEQUE", "OTRO"];
+  const responsables = (dropdowns && dropdowns.ENTREGA_PLATA && dropdowns.ENTREGA_PLATA.length) ? dropdowns.ENTREGA_PLATA : colaboradores;
+
+  const vacio = () => ({
+    id: "SADM-" + Date.now(), colaborador: "", periodo: periodoDe(hoy), concepto: "SUELDO",
+    fechaPago: toInputDate(hoy), monto: "", moneda: "ARS", formaPago: "", responsablePago: "", observaciones: ""
+  });
+  const [lista, setLista] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [form, setForm] = useState(vacio);
+  const [editando, setEditando] = useState(false);
+  const [saving, setSaving, savingRef] = useGuardando();
+  const set = (k, v) => setForm(p => ({ ...p, [k]: v }));
+
+  function cargar(forzar) {
+    if (forzar) invalidateCache("sueldosAdmin");
+    return cachedGet("getSueldosAdmin", "sueldosAdmin").then(r => {
+      if (r.ok) setLista(r.data || []);
+      else notif.add(r.error || "No se pudieron leer los sueldos", "error");
+      setLoading(false);
+    });
+  }
+  useEffect(() => { cargar(false); }, []);
+
+  async function guardar() {
+    if (savingRef.current) return;
+    const falta = !form.colaborador ? "el colaborador" : !form.periodo ? "el período" : !form.fechaPago ? "la fecha de pago"
+      : !(moneyNum(form.monto) > 0) ? "el monto" : !form.formaPago ? "la forma de pago" : "";
+    if (falta) { notif.add("Falta " + falta + ".", "warn"); return; }
+    // Aviso (no bloqueo): ya hay un SUELDO de ese colaborador en ese periodo
+    const repetido = !editando && form.concepto === "SUELDO" && lista.find(x => x.estado !== "anulado" && x.colaborador === form.colaborador && x.periodo === form.periodo && x.concepto === "SUELDO");
+    if (repetido && !confirm("Ya hay un SUELDO de " + form.colaborador + " en " + form.periodo + " (" + fmtNum(repetido.monto) + " " + repetido.moneda + ", " + repetido.id + ").\n\nAceptar = cargarlo igual.")) return;
+    setSaving(true);
+    const r = await gasCall("saveSueldoAdmin", { sueldo: { ...form, monto: moneyNum(form.monto) } });
+    setSaving(false);
+    if (!r.ok) { notif.add(r.error || "No se pudo guardar", "error"); return; }
+    notif.add(editando ? "Sueldo actualizado" : "Sueldo cargado: " + form.colaborador + " · " + form.periodo);
+    setForm(vacio());
+    setEditando(false);
+    cargar(true);
+  }
+  function editar(row) {
+    setForm({
+      id: row.id, colaborador: row.colaborador || "", periodo: row.periodo || "", concepto: row.concepto || "SUELDO",
+      fechaPago: toInputDate(row.fechaPago), monto: String(row.monto ?? ""), moneda: row.moneda || "ARS",
+      formaPago: row.formaPago || "", responsablePago: row.responsablePago || "", observaciones: row.observaciones || ""
+    });
+    setEditando(true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  async function anular(row) {
+    const motivo = prompt("Anular el pago " + row.id + " de " + row.colaborador + " (" + row.periodo + ", " + fmtNum(row.monto) + " " + row.moneda + ").\n\nMotivo (queda registrado):");
+    if (!motivo || !motivo.trim()) return;
+    const r = await gasCall("anularSueldoAdmin", { id: row.id, motivo: motivo.trim() });
+    if (!r.ok) { notif.add(r.error || "No se pudo anular", "error"); return; }
+    notif.add("Pago " + row.id + " anulado");
+    if (editando && form.id === row.id) { setForm(vacio()); setEditando(false); }
+    cargar(true);
+  }
+
+  const vigentes = lista.filter(x => x.estado !== "anulado");
+  // Total del periodo actual por moneda (solo informativo)
+  const totalMes = {};
+  vigentes.filter(x => x.periodo === periodoDe(hoy)).forEach(x => { totalMes[x.moneda || "ARS"] = (totalMes[x.moneda || "ARS"] || 0) + (Number(x.monto) || 0); });
+
+  const grupo = (label, el, extra) => h("div", { className: "form-group", style: extra }, h("label", { className: "form-label" }, label), el);
+  const sel = (k, opciones, ph) => h("select", { className: "form-select", value: form[k], onChange: e => set(k, e.target.value) },
+    ph ? h("option", { value: "" }, ph) : null, opciones.map(o => h("option", { key: o, value: o }, o)));
+
+  const cols = [
+    { key: "periodo", label: "Período" },
+    { key: "colaborador", label: "Colaborador" },
+    { key: "concepto", label: "Concepto" },
+    { key: "fechaPago", label: "Fecha de pago", render: v => fmtDate(v) },
+    { key: "monto", label: "Monto", align: "right", render: (v, row) => h("span", { style: { fontFamily: "var(--mono)", textDecoration: row.estado === "anulado" ? "line-through" : "none" } }, fmtNum(v), " ", row.moneda) },
+    { key: "formaPago", label: "Forma de pago", render: v => v || "—" },
+    { key: "responsablePago", label: "Pagado por", render: v => v || "—" },
+    { key: "observaciones", label: "Obs.", render: v => h("span", { style: { fontSize: 11, color: "var(--text3)" } }, v || "") },
+    { key: "estado", label: "Estado", render: (v, row) => v === "anulado"
+      ? h("span", { className: "badge badge-red", title: (row.motivoAnulacion || "") + (row.anuladoPor ? " · " + row.anuladoPor : "") }, "Anulado")
+      : h("span", { className: "badge badge-green" }, "Vigente") },
+    { key: "_acc", label: "", sortable: false, filterable: false, render: (v, row) => canEdit && row.estado !== "anulado"
+      ? h("div", { style: { display: "flex", gap: 6, justifyContent: "flex-end" } },
+          h("button", { className: "btn btn-secondary btn-sm", onClick: ev => { ev.stopPropagation(); editar(row); }, title: "Corregir este pago" }, "✏️"),
+          h("button", { className: "btn btn-danger btn-sm", onClick: ev => { ev.stopPropagation(); anular(row); }, title: "Anular (queda registrado)" }, "Anular"))
+      : null }
+  ];
+
+  return h("div", { className: "module-container" },
+    h("div", { className: "module-header" },
+      h("div", null,
+        h("div", { className: "module-title" }, "\u{1F4BC} RRHH — Administrativos"),
+        h("div", { className: "module-subtitle" }, vigentes.length, " pago(s) vigente(s)",
+          Object.keys(totalMes).length ? " · " + periodoDe(hoy) + ": " + Object.entries(totalMes).map(([m, t]) => fmtNum(t) + " " + m).join(" + ") : ""))),
+    canEdit && h("div", { className: "card", style: { marginBottom: 16 } },
+      h("div", { className: "card-header" },
+        h("div", { className: "card-title" }, editando ? "✏️ Corregir pago " + form.id : "➕ Cargar sueldo"),
+        editando && h("button", { className: "btn btn-secondary btn-sm", onClick: () => { setForm(vacio()); setEditando(false); } }, "Cancelar corrección")),
+      h("div", { className: "card-body" },
+        h("div", { className: "form-row" },
+          grupo("Colaborador", h(SearchableSelect, { options: colaboradores, value: form.colaborador, onChange: v => set("colaborador", v), placeholder: "Seleccionar colaborador..." })),
+          grupo("Período", h(SearchableSelect, { options: periodos, value: form.periodo, onChange: v => set("periodo", v), placeholder: "Ej: DICIEMBRE 2026" })),
+          grupo("Concepto", sel("concepto", CONCEPTOS)),
+          grupo("Fecha de pago", h(DateInput, { value: form.fechaPago, onChange: v => set("fechaPago", v) }))),
+        h("div", { className: "form-row" },
+          grupo("Monto", h(MoneyInput, { value: form.monto, onChange: v => set("monto", v), placeholder: "0,00" })),
+          grupo("Moneda", sel("moneda", CURRENCIES)),
+          grupo("Forma de pago", sel("formaPago", formas, "Elegir...")),
+          grupo("Pagado por", h(SearchableSelect, { options: responsables, value: form.responsablePago, onChange: v => set("responsablePago", v), placeholder: "Quién entregó la plata" }))),
+        grupo("Observaciones", h("input", { className: "form-input", value: form.observaciones, onChange: e => set("observaciones", e.target.value), placeholder: "Opcional" })),
+        h("div", { style: { display: "flex", justifyContent: "flex-end", marginTop: 8 } },
+          h("button", { className: "btn btn-primary", onClick: guardar, disabled: saving }, saving ? "Guardando..." : editando ? "💾 Guardar corrección" : "💾 Cargar sueldo")))),
+    loading
+      ? h("div", { style: { textAlign: "center", padding: 32 } }, h("div", { className: "spinner", style: { margin: "0 auto" } }))
+      : h(DataTable, {
+          filtroId: "sueldosAdmin",
+          columns: cols,
+          data: lista,
+          emptyText: "Todavía no hay sueldos cargados.",
+          exportFilename: "sueldos_administrativos",
+          ordenInicial: { key: "fechaPago", dir: "desc" }
+        }));
+}
+
+function Module6Choferes({
   session,
   canEdit,
   dropdowns,
