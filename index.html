@@ -2466,6 +2466,7 @@ function App() {
         const r = await gasCall("getPermisos");
         if (r && r.ok && aplicarPermisos(r.data)) {
           try { localStorage.setItem("sigt_permisos_v1", JSON.stringify(r.data)); } catch (eLs) {}
+          try { if (Array.isArray(r.usuarios)) localStorage.setItem("sigt_permisos_usuarios", JSON.stringify(r.usuarios)); } catch (eLs) {}
           refrescarPermisos();
         }
       } catch (eP) {}
@@ -3096,10 +3097,18 @@ function PanelPermisos({ session, notif, onCambio }) {
   const h = React.createElement;
   const [usuarios, setUsuarios] = useState([]);
   const [mat, setMat] = useState({});
-  const [loading, setLoading] = useState(true);
+  // No se espera al servidor para mostrar la tabla: se arranca con los permisos
+  // que la app ya tiene (los trae al iniciar sesion) y se actualiza por detras.
+  const [loading, setLoading] = useState(false);
+  const [actualizando, setActualizando] = useState(true);
   const [error, setError] = useState("");
   const [sucio, setSucio] = useState(false);
+  const sucioRef = useRef(false);
+  sucioRef.current = sucio;
   const [guardando, setGuardando] = useState(false);
+  const usuariosGuardados = () => { try { const x = JSON.parse(localStorage.getItem("sigt_permisos_usuarios") || "[]"); return Array.isArray(x) ? x : []; } catch (e) { return []; } };
+  // Llamada al servidor con limite: si no contesta, se avisa en vez de quedar colgado
+  const conLimite = (prom, ms) => Promise.race([prom, new Promise(res => setTimeout(() => res({ ok: false, error: "El servidor no respondió en " + Math.round(ms / 1000) + " segundos.", _timeout: true }), ms))]);
   const nivelDe = (u, id) => {
     const p = PERMISSIONS[u];
     if (!p || !p.mods.includes(id)) return "none";
@@ -3112,20 +3121,25 @@ function PanelPermisos({ session, notif, onCambio }) {
     us.forEach(u => { m[u] = {}; MODULES.forEach(md => { m[u][md.id] = nivelDe(u, md.id); }); });
     setUsuarios(us); setMat(m); setSucio(false);
   }
-  async function cargar() {
-    setLoading(true); setError("");
+  async function cargar(descartar) {
+    setActualizando(true); setError("");
     let r = null;
-    try { r = await gasCall("getPermisos"); } catch (e) { r = { ok: false, error: String(e) }; }
+    try { r = await conLimite(gasCall("getPermisos"), 60000); } catch (e) { r = { ok: false, error: String(e) }; }
     if (r && r.ok) {
       aplicarPermisos(r.data);
-      armar([].concat(r.usuarios || [], (r.data || []).map(p => p.username), Object.keys(PERMISSIONS)));
+      try { localStorage.setItem("sigt_permisos_v1", JSON.stringify(r.data)); } catch (eLs) {}
+      try { if (Array.isArray(r.usuarios)) localStorage.setItem("sigt_permisos_usuarios", JSON.stringify(r.usuarios)); } catch (eLs) {}
+      // Si el usuario ya empezo a cambiar cosas, no se le pisan
+      if (descartar || !sucioRef.current) armar([].concat(r.usuarios || [], (r.data || []).map(p => p.username), Object.keys(PERMISSIONS)));
     } else {
       setError((r && r.error) || "No se pudieron leer los permisos del servidor.");
-      armar(Object.keys(PERMISSIONS));
     }
-    setLoading(false);
+    setActualizando(false);
   }
-  useEffect(() => { cargar(); }, []);
+  useEffect(() => {
+    armar([].concat(usuariosGuardados(), Object.keys(PERMISSIONS)));
+    cargar(false);
+  }, []);
   const poner = (u, id, v) => { setMat(p => ({ ...p, [u]: { ...p[u], [id]: v } })); setSucio(true); };
   const ponerFila = (u, v) => { if (!v) return; setMat(p => ({ ...p, [u]: MODULES.reduce((a, md) => ({ ...a, [md.id]: v }), {}) })); setSucio(true); };
   async function guardar() {
@@ -3137,8 +3151,9 @@ function PanelPermisos({ session, notif, onCambio }) {
     }));
     setGuardando(true);
     let r = null;
-    try { r = await gasCall("savePermisos", { permisos }); } catch (e) { r = { ok: false, error: String(e) }; }
+    try { r = await conLimite(gasCall("savePermisos", { permisos }), 90000); } catch (e) { r = { ok: false, error: String(e) }; }
     setGuardando(false);
+    if (r && r._timeout) { notif.add("El servidor no respondió al guardar. Recargá la pantalla en un rato para ver si los permisos quedaron guardados.", "error"); return; }
     if (!r || !r.ok) { notif.add((r && r.error) || "No se pudieron guardar los permisos", "error"); return; }
     aplicarPermisos(permisos);
     try { localStorage.setItem("sigt_permisos_v1", JSON.stringify(permisos)); } catch (eLs) {}
@@ -3162,10 +3177,11 @@ function PanelPermisos({ session, notif, onCambio }) {
         h("div", { className: "module-title" }, "\uD83D\uDD10 Permisos"),
         h("div", { className: "module-subtitle" }, "Qué módulos ve y en cuáles puede editar cada usuario")),
       h("div", { style: { display: "flex", gap: 8 } },
-        h("button", { className: "btn btn-secondary", onClick: cargar, disabled: loading || guardando }, "Descartar cambios"),
+        actualizando && h("span", { style: { alignSelf: "center", fontSize: 12, color: "var(--text3)" } }, "Actualizando desde el servidor..."),
+        h("button", { className: "btn btn-secondary", onClick: () => cargar(true), disabled: actualizando || guardando }, "Descartar cambios"),
         h("button", { className: "btn btn-primary", onClick: guardar, disabled: !sucio || guardando || loading }, guardando ? "Guardando..." : "\uD83D\uDCBE Guardar permisos"))),
     error && h("div", { className: "alert alert-warning", style: { fontSize: 12 } },
-      "\u26A0\uFE0F ", error, " Se muestran los permisos que tiene cargados esta pantalla; si el servidor todavía no tiene la versión nueva, no se van a poder guardar."),
+      "\u26A0\uFE0F ", error, " Se muestran los últimos permisos conocidos. Podés editarlos y guardar igual."),
     h("div", { className: "alert alert-info", style: { fontSize: 12 } },
       "Sin acceso: el módulo no aparece en el menú. Solo lectura: lo ve pero no puede cargar ni modificar. Edición: puede cargar y modificar. ",
       "Los cambios rigen para cada usuario cuando vuelve a abrir o recarga la aplicación. ", PERMISOS_ADMIN, " siempre tiene acceso total."),
