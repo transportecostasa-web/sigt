@@ -10894,22 +10894,23 @@ function Module7({
       }
     }, v || "")
   }, {
-    key: "createdBy",
-    label: "Usuario",
-    render: v => /*#__PURE__*/React.createElement("span", {
-      style: {
-        fontSize: 11
-      }
-    }, v)
+    key: "responsablePago",
+    label: "Responsable del pago",
+    render: v => v || /*#__PURE__*/React.createElement("span", { style: { color: "var(--text3)" } }, "—")
   }, {
+    // Quien lo cargo y cuando (ordena por la fecha y hora de carga)
     key: "createdAt",
-    label: "Registrado",
-    render: v => /*#__PURE__*/React.createElement("span", {
+    label: "Registro",
+    filterValue: row => row.createdBy || "",
+    exportValue: (v, row) => [row.createdBy, fmtDT(v)].filter(Boolean).join(" - "),
+    render: (v, row) => /*#__PURE__*/React.createElement("span", {
       style: {
         fontSize: 11,
-        color: "var(--text3)"
+        whiteSpace: "nowrap"
       }
-    }, fmtDT(v))
+    }, /*#__PURE__*/React.createElement("strong", null, row.createdBy || "—"), /*#__PURE__*/React.createElement("span", {
+      style: { color: "var(--text3)" }
+    }, " · ", fmtDT(v)))
   }];
   if (view === "form") return /*#__PURE__*/React.createElement(GastoGeneralForm, {
     dropdowns: dropdowns,
