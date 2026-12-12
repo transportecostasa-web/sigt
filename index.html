@@ -9835,9 +9835,13 @@ function SueldosAdmin({ session, canEdit, dropdowns, notif }) {
   const formas = (dropdowns && dropdowns.FORMAS_PAGO && dropdowns.FORMAS_PAGO.length) ? dropdowns.FORMAS_PAGO : ["EFECTIVO", "TRANSFERENCIA", "CHEQUE", "OTRO"];
   const responsables = (dropdowns && dropdowns.ENTREGA_PLATA && dropdowns.ENTREGA_PLATA.length) ? dropdowns.ENTREGA_PLATA : colabHoja;
 
+  // Valores por defecto: se toman de los desplegables para guardar el texto exacto de la hoja
+  const buscarOpcion = (lista, ...partes) => lista.find(o => partes.every(p => String(o).toUpperCase().includes(p))) || "";
+  const formaDefault = buscarOpcion(formas, "TRANSFERENCIA", "BANC") || buscarOpcion(formas, "TRANSFERENCIA");
+  const responsableDefault = buscarOpcion(responsables, "COSTA", "JAVIER") || buscarOpcion(responsables, "JAVIER");
   const vacio = () => ({
     id: "SADM-" + Date.now(), colaborador: "", periodo: periodoDe(hoy), concepto: "SUELDO",
-    fechaPago: toInputDate(hoy), monto: "", moneda: "ARS", formaPago: "", responsablePago: "", observaciones: ""
+    fechaPago: toInputDate(hoy), monto: "", moneda: "ARS", formaPago: formaDefault, responsablePago: responsableDefault, observaciones: ""
   });
   const [lista, setLista] = useState([]);
   const [loading, setLoading] = useState(true);
