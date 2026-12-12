@@ -410,6 +410,12 @@ function construirModelo(raw, fx) {
     const mes = periodoAMes(h.periodo);
     return { chofer: h.chofer, mes, ars: moneyNum(h.basicoMensual), usd: toUSD(h.basicoMensual, "ARS", mes ? mes + "-15" : "") };
   }).filter(b => b.mes);
+  // Sueldos administrativos (hoja SUELDOS_ADMIN): van al mes del PERIODO que
+  // pagan, convertidos con la cotización de la fecha de pago. Los anulados no.
+  const sueldosAdm = (raw.sueldosAdmin || []).filter(x => !/^anulad/i.test(String(x.estado || "")) && !x.anuladoAt).map(x => {
+    const mes = periodoAMes(x.periodo);
+    return { mes, usd: toUSD(x.monto, x.moneda || "ARS", iso(x.fechaPago) || (mes ? mes + "-15" : "")) };
+  }).filter(x => x.mes);
   const gg = (raw.gastosGenerales || []).map(g => {
     const f = iso(g.fechaGasto) || iso(g.createdAt);
     return { id: g.id, fecha: f, mes: mesDe(f), tipo: String(g.tipoGasto || "").trim().toUpperCase() || "(sin tipo)", obs: g.observaciones || "",
@@ -434,8 +440,9 @@ function construirModelo(raw, fx) {
   calidad.tramosSinRendir.sort((a, b) => a.fecha < b.fecha ? -1 : 1);
   calidad.fallosFx = [...fallos];
   const mesesBasico = new Set(basicos.map(b => b.mes));
+  const mesesAdm = new Set(sueldosAdm.map(x => x.mes));
 
-  return { tramos, rends, basicos, gg, cargas, calidad, ratePromedio, mesesBasico, esFletero };
+  return { tramos, rends, basicos, sueldosAdm, mesesAdm, gg, cargas, calidad, ratePromedio, mesesBasico, esFletero };
 }
 
 // ─── componentes chicos ──────────────────────────────────────────────────────
@@ -517,22 +524,32 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
     r.margen = r.ingreso - r.directos;
     r.basicos = sum(M.basicos.filter(b => b.mes === m), b => b.usd);
     r.sinBasico = !M.mesesBasico.has(m);
+    r.adm = sum(M.sueldosAdm.filter(x => x.mes === m), x => x.usd);
+    r.sinAdm = !M.mesesAdm.has(m);
+    // tramos propios del mes que todavía no suman (sin rendir o rendición sin cerrar)
+    r.delMes = M.tramos.filter(x => x.mes === m).length;
+    r.faltan = r.delMes - r.tramos;
+    r.incompleto = r.delMes > 0 && r.faltan / r.delMes > 0.2;
     r.gg = sum(M.gg.filter(g => g.mes === m), g => g.usd);
-    r.resultado = r.margen - r.basicos - r.gg;
+    r.resultado = r.margen - r.basicos - r.adm - r.gg;
     return r;
   });
-  const T = {}; ["ingreso", "chofer", "comb", "gastos", "extra", "directos", "margen", "basicos", "gg", "resultado", "km", "tramos"].forEach(k => T[k] = sum(filas, f => f[k]));
+  const T = {}; ["ingreso", "chofer", "comb", "gastos", "extra", "directos", "margen", "basicos", "adm", "gg", "resultado", "km", "tramos"].forEach(k => T[k] = sum(filas, f => f[k]));
   T.mes = "Total";
   const sinRendir = M.calidad.tramosSinRendir.filter(x => enRango(x.mes)).length;
   const mesesSinBasico = filas.filter(f => f.sinBasico && f.tramos).map(f => mesLabel(f.mes));
+  const mesesSinAdm = filas.filter(f => f.sinAdm && f.tramos).map(f => mesLabel(f.mes));
+  const incompletos = filas.filter(f => f.incompleto);
   return html`<div>
     <h2>Rentabilidad general — operación propia</h2>
     <div class="nota">Toma los tramos propios de rendiciones ${inclAbiertas ? "cerradas y abiertas" : "cerradas"}, por mes de inicio del tramo. ${sinRendir ? html`<b>${sinRendir} tramos propios del período todavía no están en ninguna rendición</b> y no suman (ver Calidad de datos).` : ""}</div>
+    ${incompletos.length > 0 && html`<div class="aviso"><b>Meses incompletos:</b> ${incompletos.map(f => mesLabel(f.mes) + " (faltan " + f.faltan + " de " + f.delMes + " tramos)").join(", ")}. Ahí se restan los sueldos y gastos del mes entero contra solo una parte de los viajes: el resultado aparece peor de lo que va a ser.</div>`}
     <div class="kpis">
       <${Kpi} l="Ingresos" v=${usd(T.ingreso)} s=${num(T.tramos) + " tramos · " + num(T.km) + " km"} />
       <${Kpi} l="Costos directos de viaje" v=${usd(T.directos)} s="chofer + combustible + ruta + extra costos" />
       <${Kpi} l="Margen de viajes" v=${usd(T.margen)} s=${pct(T.ingreso ? T.margen / T.ingreso * 100 : null) + " del ingreso"} cls=${T.margen < 0 ? "neg" : ""} />
       <${Kpi} l="Básicos choferes" v=${usd(T.basicos)} s=${mesesSinBasico.length ? "sin liquidar: " + mesesSinBasico.join(", ") : "de las liquidaciones de RRHH"} />
+      <${Kpi} l="Sueldos administrativos" v=${usd(T.adm)} s=${mesesSinAdm.length ? "sin cargar: " + mesesSinAdm.join(", ") : "por mes trabajado"} />
       <${Kpi} l="Gastos generales" v=${usd(T.gg)} s="módulo 7, todo junto" />
       <${Kpi} l="Resultado" v=${usd(T.resultado)} s=${pct(T.ingreso ? T.resultado / T.ingreso * 100 : null) + " del ingreso"} cls=${T.resultado < 0 ? "neg" : "pos"} />
       <${Kpi} l="Ingreso por km" v=${T.km ? "US$ " + nf2.format(T.ingreso / T.km) : "—"} s=${"costo directo por km: " + (T.km ? "US$ " + nf2.format(T.directos / T.km) : "—")} />
@@ -541,7 +558,7 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
       <${Columnas} meses=${meses} fmt=${v => nf0.format(v / 1000) + "k"} series=${[
         { n: "Ingresos", c: "var(--s1)", vals: filas.map(f => f.ingreso) },
         { n: "Costos directos", c: "var(--s2)", vals: filas.map(f => f.directos) },
-        { n: "Básicos + gastos generales", c: "var(--s4)", vals: filas.map(f => f.basicos + f.gg) }]}
+        { n: "Sueldos (básicos + administrativos) + gastos generales", c: "var(--s4)", vals: filas.map(f => f.basicos + f.adm + f.gg) }]}
         linea=${{ n: "Resultado", c: "var(--s3)", vals: filas.map(f => f.resultado) }} />
     </div>
     <div class="grid2">
@@ -552,6 +569,7 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
           { l: "Gastos de ruta", v: T.gastos, c: "var(--s2)", s: pct(T.ingreso ? T.gastos / T.ingreso * 100 : null) },
           { l: "Extra costos de factura", v: T.extra, c: "var(--s2)", s: pct(T.ingreso ? T.extra / T.ingreso * 100 : null) },
           { l: "Básicos choferes", v: T.basicos, c: "var(--s4)", s: pct(T.ingreso ? T.basicos / T.ingreso * 100 : null) },
+          { l: "Sueldos administrativos", v: T.adm, c: "var(--s4)", s: pct(T.ingreso ? T.adm / T.ingreso * 100 : null) },
           { l: "Gastos generales", v: T.gg, c: "var(--s4)", s: pct(T.ingreso ? T.gg / T.ingreso * 100 : null) },
           { l: "Resultado", v: T.resultado, c: "var(--s3)", s: pct(T.ingreso ? T.resultado / T.ingreso * 100 : null) }]} />
       </div>
@@ -561,6 +579,7 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
           <li>Chofer: el % de la rendición sobre el ingreso. Los anticipos no son costo (son adelanto de ese %).</li>
           <li>Combustible: todas las cargas de la hoja COMBUSTIBLE (efectivo y cuenta corriente), repartidas por km.</li>
           <li>Básicos: columna básico de RRHH, al mes de la liquidación. Meses sin liquidar no restan básicos.</li>
+          <li>Sueldos administrativos: los de RRHH → Administrativos, al mes trabajado (no al de pago), convertidos con la cotización del día de pago. Los anulados no cuentan.</li>
           <li>Gastos generales: todos los del módulo 7 por fecha del gasto.</li>
           <li>ARS a USD con blue promedio; CLP a USD con dólar observado; de la fecha de cada monto.</li>
         </ul>
@@ -568,11 +587,11 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
     </div>
     <div class="card"><h3>Detalle por mes</h3>
       <${Tabla} csv="resumen_mensual" filas=${filas} total=${T} cols=${[
-        { k: "mes", t: "Mes", f: (v, r) => r.mes === "Total" ? "Total" : html`${mesLabel(v)}${r.sinBasico && r.tramos ? html`<span class="tag w">sin básicos</span>` : ""}` },
+        { k: "mes", t: "Mes", f: (v, r) => r.mes === "Total" ? "Total" : html`${mesLabel(v)}${r.sinBasico && r.tramos ? html`<span class="tag w">sin básicos</span>` : ""}${r.sinAdm && r.tramos ? html`<span class="tag w">sin sueldos adm.</span>` : ""}${r.incompleto ? html`<span class="tag w">incompleto</span>` : ""}` },
         { k: "tramos", t: "Tramos", n: 1, f: num }, { k: "km", t: "Km", n: 1, f: num },
         { k: "ingreso", t: "Ingresos", n: 1, f: usd }, { k: "chofer", t: "Chofer", n: 1, f: usd }, { k: "comb", t: "Combustible", n: 1, f: usd },
         { k: "gastos", t: "Ruta", n: 1, f: usd }, { k: "extra", t: "Extra c.", n: 1, f: usd }, { k: "margen", t: "Margen viajes", n: 1, f: usd, cls: v => v < 0 ? "neg" : "" },
-        { k: "basicos", t: "Básicos", n: 1, f: usd }, { k: "gg", t: "Gastos grales.", n: 1, f: usd }, { k: "resultado", t: "Resultado", n: 1, f: usd, cls: v => v < 0 ? "neg" : "pos" }]} />
+        { k: "basicos", t: "Básicos", n: 1, f: usd }, { k: "adm", t: "Sueldos adm.", n: 1, f: usd }, { k: "gg", t: "Gastos grales.", n: 1, f: usd }, { k: "resultado", t: "Resultado", n: 1, f: usd, cls: v => v < 0 ? "neg" : "pos" }]} />
     </div>
   </div>`;
 }
@@ -619,7 +638,7 @@ function Viajes({ M, enRango, inclAbiertas }) {
       ${DIMENSIONES.map(d => html`<button class=${"tab" + (dim === d.k ? " on" : "")} onClick=${() => { usoEv("agrupa", d.t); setDim(d.k); setSel(null); }}>${d.t}</button>`)}
       ${conUnidad && html`<label class="ctl"><input type="checkbox" checked=${ggUnidad} onChange=${e => { usoEv("gastos_unidad", e.target.checked ? "si" : "no"); setGgUnidad(e.target.checked); }} /> restar gastos generales cargados con su patente</label>`}
     </div>
-    <div class="nota">Margen = ingreso − chofer − combustible − gastos de ruta − extra costos${conUnidad && ggUnidad ? " − gastos generales con esa patente" : ""}. Antes de básicos y gastos generales de la empresa. <span class="tag">≈</span> = incluye algún valor estimado. Click en una fila para ver sus tramos.</div>
+    <div class="nota">Margen = ingreso − chofer − combustible − gastos de ruta − extra costos${conUnidad && ggUnidad ? " − gastos generales con esa patente" : ""}. Antes de básicos, sueldos administrativos y gastos generales de la empresa. <span class="tag">≈</span> = incluye algún valor estimado. Click en una fila para ver sus tramos.</div>
     <div class="kpis">
       <${Kpi} l="Ingreso" v=${usd(T.ingreso)} s=${num(T.viajes) + " viajes · " + num(T.tramos) + " tramos"} />
       <${Kpi} l="Margen" v=${usd(T.margen)} s=${pct(T.mpct)} cls=${T.margen < 0 ? "neg" : ""} />
@@ -752,9 +771,12 @@ function GastosGenerales({ M, enRango, meses }) {
 // ═════════════════════════════════════════════════════════════════════════════
 const ACCIONES = { LOGIN: "Ingresos", CREATE_TRIP: "Viajes creados", EDIT_TRIP: "Viajes editados", CREATE_ENTREGA: "Entregas", CREATE_RENDICION: "Rendiciones creadas",
   EDIT_RENDICION: "Rendiciones editadas", SAVE_COMBUSTIBLE: "Combustible", CREATE_FACTURACION: "Facturas", EDIT_FACTURACION: "Facturas editadas",
-  CREATE_GASTO_GENERAL: "Gastos generales", CREATE_LIQUIDACION: "Liquidaciones", CREATE_CAJA: "Caja" };
+  CREATE_GASTO_GENERAL: "Gastos generales", CREATE_LIQUIDACION: "Liquidaciones", ANULAR_LIQUIDACION: "Liquidaciones anuladas", CREATE_SUELDO_ADMIN: "Sueldos administrativos", CREATE_CAJA: "Caja", EDIT_CAJA: "Caja editada",
+  RENAME_TRIP: "IDs de viaje corregidos", SAVE_PERMISOS: "Permisos", CHANGE_PASSWORD: "Cambios de contraseña", UPDATE_ESTADO_FAC: "Estados de factura" };
+// Avisos que deja el sistema solo: no son algo que haya hecho el usuario
+const ACC_SISTEMA = ["SEGID_REASIGNADO", "FECHAS_CONSERVADAS", "SAVE_REDIRIGIDO"];
 function Actividad({ M, raw, enRango }) {
-  const log = (raw.audit || []).map(l => ({ ...l, d: dt(l.timestamp) })).filter(l => l.d && enRango(mesDe(iso(l.d))));
+  const log = (raw.audit || []).map(l => ({ ...l, d: dt(l.timestamp) })).filter(l => l.d && !ACC_SISTEMA.includes(l.action) && enRango(mesDe(iso(l.d))));
   const usuarios = [...new Set(log.map(l => l.user))].sort();
   const porUser = usuarios.map(u => {
     const l = log.filter(x => x.user === u);
@@ -762,7 +784,7 @@ function Actividad({ M, raw, enRango }) {
     const top = Object.entries(fr).sort((a, b) => b[1] - a[1])[0];
     return { u, n: l.length, logins: fr.LOGIN || 0, ultima: l.reduce((m, x) => x.d > m ? x.d : m, new Date(0)), top: top ? (ACCIONES[top[0]] || top[0]) + " (" + top[1] + ")" : "—", dias: new Set(l.map(x => iso(x.d))).size, fr };
   });
-  const tipos = Object.keys(ACCIONES).filter(a => log.some(l => l.action === a));
+  const tipos = Object.keys(ACCIONES).filter(a => log.some(l => l.action === a)).concat([...new Set(log.map(l => l.action))].filter(a => !ACCIONES[a]).sort());
   const horas = Array.from({ length: 24 }, (_, h) => h);
   const maxHora = Math.max(1, ...usuarios.flatMap(u => horas.map(h => log.filter(l => l.user === u && l.d.getHours() === h).length)));
   // Demoras administrativas
@@ -790,7 +812,7 @@ function Actividad({ M, raw, enRango }) {
     </div>
     <div class="card"><h3>Qué hace cada uno</h3>
       <div class="tw"><table><thead><tr><th>Acción</th>${usuarios.map(u => html`<th class="n">${u}</th>`)}</tr></thead>
-        <tbody>${tipos.map(a => html`<tr><td>${ACCIONES[a]}</td>${porUser.map(p => html`<td class="n">${p.fr[a] ? num(p.fr[a]) : html`<span class="dim">·</span>`}</td>`)}</tr>`)}</tbody></table></div>
+        <tbody>${tipos.map(a => html`<tr><td>${ACCIONES[a] || a}</td>${porUser.map(p => html`<td class="n">${p.fr[a] ? num(p.fr[a]) : html`<span class="dim">·</span>`}</td>`)}</tr>`)}</tbody></table></div>
     </div>
     <div class="card"><h3>A qué hora trabaja cada uno</h3>
       <div class="tw"><table class="heat"><thead><tr><th>Usuario</th>${horas.map(h => html`<th class="n">${h}</th>`)}</tr></thead>
@@ -815,6 +837,7 @@ function Calidad({ M, enRango, meses }) {
   const vsf = C.viajesSinFactura.filter(x => enRango(mesDe(x.fecha)));
   const tsr = C.tramosSinRendir.filter(x => enRango(x.mes));
   const mesesSinBasico = meses.filter(m => !M.mesesBasico.has(m) && M.tramos.some(x => x.mes === m));
+  const mesesSinAdm = meses.filter(m => !M.mesesAdm.has(m) && M.tramos.some(x => x.mes === m));
   const Bloque = ({ t, n, d, children }) => html`<div class="card"><h3>${t} <span class=${"tag" + (n ? " w" : "")}>${n}</span></h3>${d && html`<div class="nota" style=${{ marginTop: -4 }}>${d}</div>`}${n ? children : html`<div class="dim">Nada pendiente.</div>`}</div>`;
   return html`<div>
     <h2>Calidad de datos</h2>
@@ -827,6 +850,9 @@ function Calidad({ M, enRango, meses }) {
     <//>
     <${Bloque} t="Meses con viajes y sin liquidación de RRHH" n=${mesesSinBasico.length} d="En esos meses el Resumen no resta los básicos de los choferes.">
       <div>${mesesSinBasico.map(m => html`<span class="tag w">${mesLabel(m)}</span>`)}</div>
+    <//>
+    <${Bloque} t="Meses con viajes y sin sueldos administrativos" n=${mesesSinAdm.length} d="Se cargan en SIGT → RRHH → Administrativos.">
+      <div>${mesesSinAdm.map(m => html`<span class="tag w">${mesLabel(m)}</span>`)}</div>
     <//>
     <${Bloque} t="Gastos generales que parecen de un camión y no tienen patente" n=${C.ggSinPatente.filter(g => enRango(g.mes)).length} d="Detectados por palabras como gomería, cubierta, neumático, repuesto, aceite, filtro, taller, lona.">
       <${Tabla} alto="300px" csv="gastos_sin_patente" filas=${C.ggSinPatente.filter(g => enRango(g.mes))} cols=${[{ k: "fecha", t: "Fecha" }, { k: "tipo", t: "Tipo" }, { k: "obs", t: "Observaciones" }, { k: "usd", t: "USD", n: 1, f: usd }, { k: "responsable", t: "Responsable" }, { k: "id", t: "ID" }]} />
@@ -947,12 +973,12 @@ function App() {
 
   async function cargar() {
     setErr(""); setRaw(null); setPaso("Leyendo datos de SIGT…");
-    const acc = ["getTrips", "getFacturacion", "getRendiciones", "getCombustible", "getGastosGenerales", "getRRHH", "getDropdowns"];
+    const acc = ["getTrips", "getFacturacion", "getRendiciones", "getCombustible", "getGastosGenerales", "getRRHH", "getDropdowns", "getSueldosAdmin"];
     const rs = await Promise.all(acc.map(a => gasCall(a)).concat([gasCall("getAuditLog", { limite: 50000 })]));
     if (rs.some(r => r.expired)) { setSes(null); return; }
     const mal = rs.findIndex(r => !r.ok);
     if (mal >= 0) { setErr("No se pudo leer " + (acc[mal] || "getAuditLog") + ": " + (rs[mal].error || "error")); return; }
-    const d = { trips: rs[0].data, facturacion: rs[1].data, rendiciones: rs[2].data, combustible: rs[3].data, gastosGenerales: rs[4].data, rrhh: rs[5].data, dropdowns: rs[6].data, audit: rs[7].data || [], auditTotal: rs[7].total };
+    const d = { trips: rs[0].data, facturacion: rs[1].data, rendiciones: rs[2].data, combustible: rs[3].data, gastosGenerales: rs[4].data, rrhh: rs[5].data, dropdowns: rs[6].data, sueldosAdmin: rs[7].data || [], audit: rs[8].data || [], auditTotal: rs[8].total };
     const anios = new Set([String(new Date().getFullYear())]);
     (d.trips || []).forEach(t => (t.segments || []).forEach(s => { const f = iso(s.fechaInicio); if (f) anios.add(f.slice(0, 4)); }));
     setPaso("Bajando cotizaciones…");
@@ -975,7 +1001,9 @@ function App() {
     const hoy = mesDe(hoyISO());
     return [...s].filter(m => m >= "2024-01" && m <= hoy).sort();
   }, [M]);
-  useEffect(() => { if (todosMeses.length && !desde) { setDesde(todosMeses[0]); setHasta(todosMeses[todosMeses.length - 1]); } }, [todosMeses]);
+  // Arranca en el primer mes con viajes rendidos: antes hay sueldos y gastos
+  // cargados pero ningún viaje, y el resultado daría una pérdida que no es real.
+  useEffect(() => { if (todosMeses.length && !desde) { setDesde(todosMeses.find(m => M.tramos.some(x => x.mes === m && x.rendEstado === "cerrada")) || todosMeses[0]); setHasta(todosMeses[todosMeses.length - 1]); } }, [todosMeses]);
 
   if (!ses) return html`<${Login} onOk=${setSes} />`;
   if (!USUARIOS_TABLEROS.includes(ses.username)) return html`<div class="center"><div>El usuario <b>${ses.username}</b> no tiene acceso a los tableros.</div><button class="btn" onClick=${() => { lsSet("sigt_session", null); setSes(null); }}>Ingresar con otro usuario</button></div>`;
@@ -998,7 +1026,7 @@ function App() {
       <span class="ctl">${ses.username}</span>
     </div>
     <main>
-      <div class="aviso">Solo operación propia (sin fleteros). Todo en USD. <b>No incluye</b> repuestos, recapados de cubiertas, sueldos administrativos ni otros costos que hoy no se cargan en SIGT: la rentabilidad real es menor.
+      <div class="aviso">Solo operación propia (sin fleteros). Todo en USD. <b>No incluye</b> repuestos, recapados de cubiertas ni otros costos que no se hayan cargado en SIGT: la rentabilidad real es menor.
         ${(fx.errores.length || M.calidad.fallosFx.length) ? html` <b class="neg">Faltan cotizaciones (${fx.errores.concat(M.calidad.fallosFx).join(", ")}): esos montos se convirtieron con el tipo de cambio fijo de SIGT.</b>` : ""}</div>
       ${tab === "resumen" && html`<${Resumen} M=${M} enRango=${enRango} meses=${meses} inclAbiertas=${inclAbiertas} />`}
       ${tab === "viajes" && html`<${Viajes} M=${M} enRango=${enRango} inclAbiertas=${inclAbiertas} />`}
