@@ -9815,6 +9815,7 @@ function Module6(props) {
 // ── RRHH > ADMINISTRATIVOS ── sueldos pagados a los COLABORADORES.
 // Cada pago es una fila de la hoja SUELDOS_ADMIN. No se borra: se anula con
 // motivo. El id se fija al abrir el formulario: un reintento no duplica.
+const ADMINISTRATIVOS_EXTRA = ["Antunez, Lucas"];
 function SueldosAdmin({ session, canEdit, dropdowns, notif }) {
   const h = React.createElement;
   const MESES = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"];
@@ -9827,9 +9828,12 @@ function SueldosAdmin({ session, canEdit, dropdowns, notif }) {
     for (let i = -1; i <= 12; i++) out.push(periodoDe(new Date(hoy.getFullYear(), hoy.getMonth() - i, 1)));
     return out;
   }, []);
-  const colaboradores = (dropdowns && dropdowns.COLABORADORES) || [];
+  const colabHoja = (dropdowns && dropdowns.COLABORADORES) || [];
+  // Personas que cobran sueldo aca pero no estan en la hoja COLABORADORES
+  // (esa hoja tambien alimenta Caja y otros modulos, donde no tienen que aparecer).
+  const colaboradores = [...new Set([...colabHoja, ...ADMINISTRATIVOS_EXTRA])].sort((a, b) => String(a).localeCompare(String(b), "es"));
   const formas = (dropdowns && dropdowns.FORMAS_PAGO && dropdowns.FORMAS_PAGO.length) ? dropdowns.FORMAS_PAGO : ["EFECTIVO", "TRANSFERENCIA", "CHEQUE", "OTRO"];
-  const responsables = (dropdowns && dropdowns.ENTREGA_PLATA && dropdowns.ENTREGA_PLATA.length) ? dropdowns.ENTREGA_PLATA : colaboradores;
+  const responsables = (dropdowns && dropdowns.ENTREGA_PLATA && dropdowns.ENTREGA_PLATA.length) ? dropdowns.ENTREGA_PLATA : colabHoja;
 
   const vacio = () => ({
     id: "SADM-" + Date.now(), colaborador: "", periodo: periodoDe(hoy), concepto: "SUELDO",
