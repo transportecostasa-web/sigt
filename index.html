@@ -5847,7 +5847,8 @@ function Module2({
     onClick: () => { setEditItem(null); setView("form"); }
   }, isCaja ? "+ Nuevo Movimiento" : "+ Nueva Entrega"))), isCaja && !loading && (() => {
     // Tarjetas: cuanto tiene sin rendir cada persona. Recibido en Caja menos lo
-    // que entrego a choferes y lo que gasto, con todo convertido a ARS.
+    // que entrego a choferes y lo que gasto, por moneda. El total en ARS se usa
+    // solo para ordenar las tarjetas.
     const TCc = tcDeDropdowns(dropdowns);
     // Solo las personas que figuran en Caja, y contando desde su PRIMERA entrega
     // de Caja: lo que hicieron antes de entrar al circuito no se tiene en cuenta.
@@ -5878,24 +5879,24 @@ function Module2({
     return /*#__PURE__*/React.createElement("div", {
       style: { display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 16 }
     }, filas.map(f => {
-      const enContra = f.ars > 0.5;   // tiene plata de la empresa sin rendir
-      const aFavor = f.ars < -0.5;    // puso plata de su bolsillo
-      const color = enContra ? "var(--warning)" : aFavor ? "var(--success)" : "var(--text3)";
-      const detalle = CURRENCIES.filter(c => Math.round(f.por[c]) !== 0).map(c => fmtNum(Math.round(f.por[c])) + " " + c).join(" · ");
+      // Cada moneda por separado: no se compensan entre si ni se convierten.
+      const saldos = CURRENCIES.map(c => ({ c, v: Math.round(f.por[c] || 0) })).filter(x => x.v !== 0);
+      const colorDe = v => v > 0 ? "var(--warning)" : v < 0 ? "var(--success)" : "var(--text3)";
+      const color = saldos.some(x => x.v > 0) ? colorDe(1) : saldos.length ? colorDe(-1) : colorDe(0);
       return /*#__PURE__*/React.createElement("div", {
         key: f.persona,
         className: "card",
         style: { flex: "1 1 210px", minWidth: 190, margin: 0, padding: "10px 12px", borderLeft: "3px solid " + color },
-        title: (detalle ? "Por divisa: " + detalle + "\n" : "") + "Cuenta desde la primera entrega de Caja: " + fmtDate(f.desde)
+        title: "Cuenta desde la primera entrega de Caja: " + fmtDate(f.desde)
       }, /*#__PURE__*/React.createElement("div", {
         style: { fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }
       }, f.persona), /*#__PURE__*/React.createElement("div", {
-        style: { fontFamily: "var(--mono)", fontSize: 17, fontWeight: 700, color }
-      }, fmtNum(Math.abs(Math.round(f.ars))), " ARS"), /*#__PURE__*/React.createElement("div", {
+        style: { display: "flex", flexWrap: "wrap", gap: "4px 18px" }
+      }, (saldos.length ? saldos : [{ c: "ARS", v: 0 }]).map(x => /*#__PURE__*/React.createElement("div", { key: x.c }, /*#__PURE__*/React.createElement("div", {
+        style: { fontFamily: "var(--mono)", fontSize: 17, fontWeight: 700, color: colorDe(x.v), whiteSpace: "nowrap" }
+      }, fmtNum(Math.abs(x.v)), " ", x.c), /*#__PURE__*/React.createElement("div", {
         style: { fontSize: 10.5, color: "var(--text3)", textTransform: "uppercase", letterSpacing: ".04em" }
-      }, enContra ? "sin rendir" : aFavor ? "a favor de la persona" : "sin saldo"), detalle && /*#__PURE__*/React.createElement("div", {
-        style: { fontSize: 10.5, color: "var(--text3)", marginTop: 2, fontFamily: "var(--mono)" }
-      }, detalle));
+      }, x.v > 0 ? "sin rendir" : x.v < 0 ? "a favor de la persona" : "sin saldo")))));
     }));
   })(), loading ? /*#__PURE__*/React.createElement("div", {
     style: {
