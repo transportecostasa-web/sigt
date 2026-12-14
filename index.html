@@ -6073,7 +6073,7 @@ function Module2({
       style: { display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 16 }
     }, filas.map(f => {
       // Cada moneda por separado: no se compensan entre si ni se convierten.
-      const saldos = CURRENCIES.map(c => ({ c, v: Math.round(f.por[c] || 0) })).filter(x => x.v !== 0);
+      const saldos = CURRENCIES.map(c => ({ c, v: Math.trunc(Number((f.por[c] || 0).toFixed(2))) })).filter(x => x.v !== 0);
       const colorDe = v => v > 0 ? "var(--warning)" : v < 0 ? "var(--success)" : "var(--text3)";
       const color = saldos.some(x => x.v > 0) ? colorDe(1) : saldos.length ? colorDe(-1) : colorDe(0);
       return /*#__PURE__*/React.createElement("div", {
@@ -6087,7 +6087,7 @@ function Module2({
         style: { display: "flex", flexWrap: "wrap", gap: "4px 18px" }
       }, (saldos.length ? saldos : [{ c: "ARS", v: 0 }]).map(x => /*#__PURE__*/React.createElement("div", { key: x.c }, /*#__PURE__*/React.createElement("div", {
         style: { fontFamily: "var(--mono)", fontSize: 17, fontWeight: 700, color: colorDe(x.v), whiteSpace: "nowrap" }
-      }, fmtNum(Math.abs(x.v)), " ", x.c), /*#__PURE__*/React.createElement("div", {
+      }, Math.abs(x.v).toLocaleString("es-AR", { maximumFractionDigits: 0 }), " ", x.c), /*#__PURE__*/React.createElement("div", {
         style: { fontSize: 10.5, color: "var(--text3)", textTransform: "uppercase", letterSpacing: ".04em" }
       }, x.v > 0 ? "sin rendir" : x.v < 0 ? "a favor de la persona" : "sin saldo")))));
     }));
