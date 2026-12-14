@@ -11159,7 +11159,7 @@ function GastoGeneralForm({
   onSave,
   onBack
 }) {
-  const [fechaGasto, setFechaGasto] = useState("");
+  const [fechaGasto, setFechaGasto] = useState(() => toInputDate(new Date())); // hoy por defecto, editable
   const [tipoGasto, setTipoGasto] = useState("");
   const [observaciones, setObservaciones] = useState("");
   const [monto, setMonto] = useState("");
