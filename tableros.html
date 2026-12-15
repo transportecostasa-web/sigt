@@ -285,7 +285,9 @@ function tasaEn(serie, f) {
 function construirModelo(raw, fx) {
   const dd = raw.dropdowns || {};
   const duenos = dd.CAMIONES_DUENO || {};
-  const esFletero = seg => { const d = String(duenos[normPat(seg.tractor)] || "").toUpperCase(); return !!d && !EMPRESAS_PROPIAS.some(e => d.includes(e)); };
+  // Propio solo si el tractor es de una empresa propia: un tramo sin tractor o con
+  // un tractor sin dueño cargado no suma (no se puede asegurar que sea propio).
+  const esFletero = seg => { const d = String(duenos[normPat(seg.tractor)] || "").toUpperCase(); return !d || !EMPRESAS_PROPIAS.some(e => d.includes(e)); };
   const TC = { USD: Number(dd.TC_USD) || 1200, CLP: Number(dd.TC_CLP) || 160 };
   const fallos = new Set();
   const toUSD = (monto, moneda, fecha) => {
