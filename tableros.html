@@ -270,9 +270,11 @@ function tasaEn(serie, f) {
 
 // ═════════════════════════════════════════════════════════════════════════════
 // MODELO: arma una fila por TRAMO PROPIO con su ingreso y sus costos en USD.
-//   Ingreso: el monto asignado al tramo en la rendición; lo que reste de la
-//     factura del viaje se reparte por km entre los tramos sin monto asignado.
-//   Chofer: el % de la rendición (porcChofer / totalSegARS) sobre el ingreso.
+//   Ingreso del viaje: factura al cliente − facturas de fleteros del viaje,
+//     repartido por km entre sus tramos propios. Solo suman los tramos que
+//     están en una rendición (cerrada, o abierta si se pide).
+//   Chofer: el % de la rendición (porcChofer / totalSegARS) sobre el monto del
+//     tramo en la rendición (lo que cobra el chofer); sin monto, sobre el ingreso.
 //     Tramo sin rendición: el % promedio de las rendiciones (estimado).
 //   Gastos de ruta y combustible: los de la rendición, repartidos por km entre
 //     sus tramos. El combustible sale de la hoja COMBUSTIBLE (efectivo y cuenta
@@ -334,36 +336,32 @@ function construirModelo(raw, fx) {
     const fIni = segs.map(s => iso(s.fechaInicio)).filter(Boolean).sort()[0] || iso(t.createdAt);
     const fFac = facs.map(f => iso(f.fechaFcCliente)).filter(Boolean)[0] || "";
     const facUSD = sum(facs, f => toUSD(f.montoFcCliente, f.divisaCliente || "USD", iso(f.fechaFcCliente) || fIni));
+    const fleUSD = sum(facs, f => sum(arr(f.fleteros), fl => toUSD(fl.montoFcFletero, fl.divisaFletero || "USD", iso(fl.fechaFcFletero) || iso(f.fechaFcCliente) || fIni)));
+    const netoUSD = facUSD - fleUSD;
     let extraUSD = 0;
     facs.forEach(f => arr(f.extraCostos).forEach(ec => { extraUSD += toUSD(ec.monto, ec.divisa || "USD", iso(f.fechaFcCliente) || fIni); }));
     const km = s => Number(s.kmPrevistos || 0);
-    const kmTotal = sum(segs, km);
     // monto asignado por la rendición
     const asign = segs.map(s => { const sr = segRend[s.segId]; return sr && moneyNum(sr.monto) ? toUSD(sr.monto, sr.moneda, fFac || iso(s.fechaInicio) || fIni) : null; });
-    const asignado = sum(asign.filter(x => x != null));
-    const sinAsig = segs.filter((s, i) => asign[i] == null);
-    const kmSin = sum(sinAsig, km);
-    const resto = Math.max(facUSD - asignado, 0);
     const propios = segs.filter(s => !esFletero(s));
+    const kmProp = sum(propios, km);
     if (propios.length && !facs.some(f => moneyNum(f.montoFcCliente))) calidad.viajesSinFactura.push({ tripId: t.id, fecha: fIni, cliente: t.cliente, tramos: propios.length, status: t.status });
     segs.forEach((s, i) => {
       if (esFletero(s)) return;
       const sr = segRend[s.segId];
-      let ingreso, fuente;
-      if (asign[i] != null) { ingreso = asign[i]; fuente = "rendición"; }
-      else if (resto > 0) { ingreso = resto * (kmSin > 0 ? km(s) / kmSin : 1 / sinAsig.length); fuente = "factura prorrateada"; }
-      else { ingreso = 0; fuente = facUSD ? "factura ya asignada" : "sin factura"; }
+      const ingreso = netoUSD * (kmProp > 0 ? km(s) / kmProp : 1 / propios.length);
+      const fuente = facUSD ? "factura" : "sin factura";
       const f = iso(s.fechaInicio) || fIni;
       const row = {
         segId: s.segId, tripId: String(t.id), fecha: f, mes: mesDe(f), desde: corto(s.desde), hasta: corto(s.hasta),
         ruta: corto(s.desde) + " → " + corto(s.hasta), chofer: s.chofer || "—", tractor: s.tractor || "—", semi: s.semi || "—",
         carga: t.carga || "—", cliente: t.cliente || "—", km: km(s), status: t.status,
         rendId: sr ? sr.rend.id : "", rendEstado: sr ? sr.rend.estado : "sin rendir",
-        ingreso, fuente, extra: kmTotal > 0 ? extraUSD * km(s) / kmTotal : extraUSD / segs.length,
+        ingreso, fuente, extra: kmProp > 0 ? extraUSD * km(s) / kmProp : extraUSD / propios.length,
         chofer$: 0, choferEst: false, gastos: 0, comb: 0, litros: 0, m3: 0
       };
       const rate = sr && sr.rend.rate != null ? sr.rend.rate : null;
-      row.chofer$ = ingreso * (rate != null ? rate : ratePromedio);
+      row.chofer$ = (asign[i] != null ? asign[i] : ingreso) * (rate != null ? rate : ratePromedio);
       row.choferEst = rate == null;
       if (!sr && f && f <= hoyISO()) calidad.tramosSinRendir.push(row);
       tramos.push(row);
@@ -585,8 +583,8 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
       </div>
       <div class="card"><h3>Cómo se calcula</h3>
         <ul class="qlist dim" style=${{ margin: 0, paddingLeft: 18, fontSize: 12 }}>
-          <li>Ingreso: lo que se cobra por cada tramo hecho con camión propio (los de fleteros no entran). Es el monto del tramo en la rendición; si no tiene, la parte de la factura al cliente que queda, repartida por km.</li>
-          <li>Chofer (%): el % de viaje de la rendición sobre ese ingreso. Los anticipos no se suman aparte: son adelanto de ese %.</li>
+          <li>Ingreso: factura al cliente de cada viaje menos las facturas de fleteros de ese viaje, repartido por km entre sus tramos propios. Solo cuentan los tramos que ya están en una rendición cerrada.</li>
+          <li>Chofer (%): el % de viaje de la rendición sobre el monto del tramo en la rendición. Los anticipos no se suman aparte: son adelanto de ese %.</li>
           <li>Combustible: todas las cargas de la hoja COMBUSTIBLE (efectivo y cuenta corriente), repartidas por km.</li>
           <li>Gastos de ruta: los gastos cargados en la rendición (peajes y desinfección, aduana, lastre, gomería, estadía, parqueadero, etc.), sin el GAS-OIL, repartidos por km.</li>
           <li>Extra costos fact.: los extra costos cargados en la factura del viaje (Facturación), repartidos por km.</li>
@@ -626,7 +624,7 @@ function Viajes({ M, enRango, inclAbiertas }) {
   if (ggUnidad && (dim === "tractor" || dim === "semi")) M.gg.filter(g => enRango(g.mes) && g.patente).forEach(g => { const k = normPat(g.patente); ggPorPat[k] = (ggPorPat[k] || 0) + g.usd; });
   const grupos = [...agrupar(tr, clave)].map(([k, l]) => {
     const r = { g: k, tramos: l.length, viajes: new Set(l.map(x => x.tripId)).size, km: sum(l, x => x.km), ingreso: sum(l, x => x.ingreso), chofer: sum(l, x => x.chofer$),
-      comb: sum(l, x => x.comb), gastos: sum(l, x => x.gastos), extra: sum(l, x => x.extra), est: l.some(x => x.choferEst || x.fuente !== "rendición"), lista: l };
+      comb: sum(l, x => x.comb), gastos: sum(l, x => x.gastos), extra: sum(l, x => x.extra), est: l.some(x => x.choferEst || x.fuente !== "factura"), lista: l };
     r.unidad = ggPorPat[normPat(k)] || 0;
     r.costo = r.chofer + r.comb + r.gastos + r.extra + r.unidad;
     r.margen = r.ingreso - r.costo; r.mpct = r.ingreso ? r.margen / r.ingreso * 100 : null; r.mkm = r.km ? r.margen / r.km : null;
@@ -637,7 +635,7 @@ function Viajes({ M, enRango, inclAbiertas }) {
   const ranking = [...grupos].filter(g => g.ingreso > 0).sort((a, b) => b.margen - a.margen);
   const peores = [...ranking].reverse().slice(0, 10);
   const conUnidad = dim === "tractor" || dim === "semi";
-  const cols = [{ k: "g", t: DIMENSIONES.find(d => d.k === dim).t, f: (v, r) => html`${v}${r.est ? html`<span class="tag" title="Incluye % chofer estimado o ingreso prorrateado de la factura">≈</span>` : ""}` },
+  const cols = [{ k: "g", t: DIMENSIONES.find(d => d.k === dim).t, f: (v, r) => html`${v}${r.est ? html`<span class="tag" title="Incluye % chofer estimado o viaje sin factura">≈</span>` : ""}` },
     { k: "viajes", t: "Viajes", n: 1, f: num }, { k: "tramos", t: "Tramos", n: 1, f: num }, { k: "km", t: "Km", n: 1, f: num },
     { k: "ingreso", t: "Ingreso", n: 1, f: usd }, { k: "chofer", t: "Chofer", n: 1, f: usd }, { k: "comb", t: "Combustible", n: 1, f: usd },
     { k: "gastos", t: "Ruta", n: 1, f: usd }, { k: "extra", t: "Extra c.", n: 1, f: usd }]
@@ -668,7 +666,7 @@ function Viajes({ M, enRango, inclAbiertas }) {
     ${sel && html`<div class="card"><div class="toolbar"><h3 style=${{ margin: 0 }}>Tramos de ${sel.g}</h3><span class="sp"></span><button class="btn" onClick=${() => setSel(null)}>Cerrar</button></div>
       <${Tabla} csv="tramos" filas=${sel.lista} orden=${{ k: "fecha", d: "desc" }} cols=${[
         { k: "fecha", t: "Fecha" }, { k: "tripId", t: "Viaje" }, { k: "ruta", t: "Tramo" }, { k: "chofer", t: "Chofer" }, { k: "tractor", t: "Tractor" }, { k: "semi", t: "Semi" },
-        { k: "carga", t: "Carga" }, { k: "km", t: "Km", n: 1, f: num }, { k: "ingreso", t: "Ingreso", n: 1, f: (v, r) => html`${usd(v)}${r.fuente !== "rendición" ? html`<span class="tag w" title=${r.fuente}>≈</span>` : ""}` },
+        { k: "carga", t: "Carga" }, { k: "km", t: "Km", n: 1, f: num }, { k: "ingreso", t: "Ingreso", n: 1, f: (v, r) => html`${usd(v)}${r.fuente !== "factura" ? html`<span class="tag w" title=${r.fuente}>≈</span>` : ""}` },
         { k: "chofer$", t: "Chofer", n: 1, f: (v, r) => html`${usd(v)}${r.choferEst ? html`<span class="tag w" title="% promedio">≈</span>` : ""}` },
         { k: "comb", t: "Comb.", n: 1, f: usd }, { k: "gastos", t: "Ruta", n: 1, f: usd }, { k: "extra", t: "Extra", n: 1, f: usd },
         { k: "margen", t: "Margen", n: 1, f: usd, cls: v => v < 0 ? "neg" : "" }, { k: "rendId", t: "Rendición" }, { k: "rendEstado", t: "Estado" }]} />
