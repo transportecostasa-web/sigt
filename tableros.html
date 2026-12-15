@@ -555,7 +555,7 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
     <div class="nota">Toma los tramos propios de rendiciones ${inclAbiertas ? "cerradas y abiertas" : "cerradas"}, por mes de inicio del tramo. ${sinRendir ? html`<b>${sinRendir} tramos propios del período todavía no están en ninguna rendición</b> y no suman (ver Calidad de datos).` : ""}</div>
     ${incompletos.length > 0 && html`<div class="aviso"><b>Meses incompletos:</b> ${incompletos.map(f => mesLabel(f.mes) + " (faltan " + f.faltan + " de " + f.delMes + " tramos)").join(", ")}. Ahí se restan los sueldos y gastos del mes entero contra solo una parte de los viajes: el resultado aparece peor de lo que va a ser.</div>`}
     <div class="kpis">
-      <${Kpi} l="Ingresos" v=${usd(T.ingreso)} s=${num(T.tramos) + " tramos · " + num(T.km) + " km"} />
+      <${Kpi} l="Ingresos" v=${usd(T.ingreso)} s=${num(T.km) + " km"} />
       <${Kpi} l="Costos directos de viaje" v=${usd(T.directos)} s="chofer + combustible + ruta + extra costos" />
       <${Kpi} l="Margen de viajes" v=${usd(T.margen)} s=${pct(T.ingreso ? T.margen / T.ingreso * 100 : null) + " del ingreso"} cls=${T.margen < 0 ? "neg" : ""} />
       <${Kpi} l="Básicos choferes" v=${usd(T.basicos)} s=${mesesSinBasico.length ? "sin liquidar: " + mesesSinBasico.join(", ") : "de las liquidaciones de RRHH"} />
@@ -585,9 +585,12 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
       </div>
       <div class="card"><h3>Cómo se calcula</h3>
         <ul class="qlist dim" style=${{ margin: 0, paddingLeft: 18, fontSize: 12 }}>
-          <li>Ingreso del tramo: el monto asignado en la rendición; si no tiene, la parte de la factura que queda, repartida por km.</li>
-          <li>Chofer: el % de la rendición sobre el ingreso. Los anticipos no son costo (son adelanto de ese %).</li>
+          <li>Ingreso: lo que se cobra por cada tramo hecho con camión propio (los de fleteros no entran). Es el monto del tramo en la rendición; si no tiene, la parte de la factura al cliente que queda, repartida por km.</li>
+          <li>Chofer (%): el % de viaje de la rendición sobre ese ingreso. Los anticipos no se suman aparte: son adelanto de ese %.</li>
           <li>Combustible: todas las cargas de la hoja COMBUSTIBLE (efectivo y cuenta corriente), repartidas por km.</li>
+          <li>Gastos de ruta: los gastos cargados en la rendición (peajes y desinfección, aduana, lastre, gomería, estadía, parqueadero, etc.), sin el GAS-OIL, repartidos por km.</li>
+          <li>Extra costos fact.: los extra costos cargados en la factura del viaje (Facturación), repartidos por km.</li>
+          <li>Margen de viajes: ingreso − chofer − combustible − gastos de ruta − extra costos. Es lo que dejan los viajes antes de sueldos y gastos generales.</li>
           <li>Básicos: columna básico de RRHH, al mes de la liquidación. Meses sin liquidar no restan básicos.</li>
           <li>Sueldos administrativos: los de RRHH → Administrativos, al mes trabajado (no al de pago), convertidos con la cotización del día de pago. Los anulados no cuentan.</li>
           <li>Gastos generales: todos los del módulo 7 por fecha del gasto.</li>
@@ -598,9 +601,9 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
     <div class="card"><h3>Detalle por mes</h3>
       <${Tabla} csv="resumen_mensual" filas=${filas} total=${T} cols=${[
         { k: "mes", t: "Mes", f: (v, r) => r.mes === "Total" ? "Total" : html`${mesLabel(v)}${r.sinBasico && r.tramos ? html`<span class="tag w">sin básicos</span>` : ""}${r.sinAdm && r.tramos ? html`<span class="tag w">sin sueldos adm.</span>` : ""}${r.incompleto ? html`<span class="tag w">incompleto</span>` : ""}` },
-        { k: "tramos", t: "Tramos", n: 1, f: num }, { k: "km", t: "Km", n: 1, f: num },
-        { k: "ingreso", t: "Ingresos", n: 1, f: usd }, { k: "chofer", t: "Chofer", n: 1, f: usd }, { k: "comb", t: "Combustible", n: 1, f: usd },
-        { k: "gastos", t: "Ruta", n: 1, f: usd }, { k: "extra", t: "Extra c.", n: 1, f: usd }, { k: "margen", t: "Margen viajes", n: 1, f: usd, cls: v => v < 0 ? "neg" : "" },
+        { k: "km", t: "Km", n: 1, f: num },
+        { k: "ingreso", t: "Ingresos", n: 1, f: usd }, { k: "chofer", t: "Chofer (%)", n: 1, f: usd }, { k: "comb", t: "Combustible", n: 1, f: usd },
+        { k: "gastos", t: "Gastos de ruta", n: 1, f: usd }, { k: "extra", t: "Extra costos fact.", n: 1, f: usd }, { k: "margen", t: "Margen viajes", n: 1, f: usd, cls: v => v < 0 ? "neg" : "" },
         { k: "basicos", t: "Básicos", n: 1, f: usd }, { k: "adm", t: "Sueldos adm.", n: 1, f: usd }, { k: "gg", t: "Gastos grales.", n: 1, f: usd }, { k: "resultado", t: "Resultado", n: 1, f: usd, cls: v => v < 0 ? "neg" : "pos" }]} />
     </div>
   </div>`;
