@@ -1228,6 +1228,9 @@ const _cache = {
   sueldosAdmin: null
 };
 
+// Campos extra de la ultima respuesta del servidor para cada clave (ver cachedGet)
+const _cacheExtras = {};
+
 // Invalida una o varias claves del caché para forzar recarga en la próxima consulta.
 function invalidateCache(...keys) {
   keys.forEach(k => {
@@ -1240,13 +1243,20 @@ function invalidateCache(...keys) {
 // Si no están (null), los busca en el servidor y los guarda en caché.
 async function cachedGet(action, cacheKey) {
   if (_cache[cacheKey] !== null && _cache[cacheKey] !== undefined) {
+    // Se devuelven tambien los avisos que mando el servidor junto a los datos
+    // (ej. soportaReparto), no solo la lista.
     return {
+      ..._cacheExtras[cacheKey],
       ok: true,
       data: _cache[cacheKey]
     };
   }
   const r = await gasCall(action);
-  if (r.ok) _cache[cacheKey] = r.data;
+  if (r.ok) {
+    _cache[cacheKey] = r.data;
+    const { ok, data, ...extras } = r;
+    _cacheExtras[cacheKey] = extras;
+  }
   return r;
 }
 
