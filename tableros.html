@@ -416,12 +416,18 @@ function construirModelo(raw, fx) {
     const mes = periodoAMes(x.periodo);
     return { mes, usd: toUSD(x.monto, x.moneda || "ARS", iso(x.fechaPago) || (mes ? mes + "-15" : "")) };
   }).filter(x => x.mes);
-  const gg = (raw.gastosGenerales || []).map(g => {
+  const ggTodos = (raw.gastosGenerales || []).map(g => {
     const f = iso(g.fechaGasto) || iso(g.createdAt);
     return { id: g.id, fecha: f, mes: mesDe(f), tipo: String(g.tipoGasto || "").trim().toUpperCase() || "(sin tipo)", obs: g.observaciones || "",
       monto: moneyNum(g.monto), divisa: g.divisa || "ARS", usd: toUSD(g.monto, g.divisa || "ARS", f),
       patente: String(g.patente || "").trim().toUpperCase(), chofer: String(g.chofer || "").trim(), responsable: String(g.responsablePago || "").trim() || "—" };
   });
+  // "DIFERENCIA COMBUSTIBLE": ajuste mensual entre lo rendido y el resumen de la
+  // cuenta corriente (negativo si en las rendiciones hay más). Es combustible, no
+  // gasto general: se suma al combustible del mes y sale de gastos generales.
+  const esDifComb = g => /^DIFERENCIA\s+(DE\s+)?COMBUSTIBLE/.test(g.tipo);
+  const difComb = ggTodos.filter(esDifComb);
+  const gg = ggTodos.filter(g => !esDifComb(g));
   const cargas = (raw.combustible || []).map(c => {
     const f = iso(c.fecha);
     const R = fuelRend[String(c.rendicionId)];
@@ -442,7 +448,7 @@ function construirModelo(raw, fx) {
   const mesesBasico = new Set(basicos.map(b => b.mes));
   const mesesAdm = new Set(sueldosAdm.map(x => x.mes));
 
-  return { tramos, rends, basicos, sueldosAdm, mesesAdm, gg, cargas, calidad, ratePromedio, mesesBasico, esFletero };
+  return { tramos, rends, basicos, sueldosAdm, mesesAdm, gg, difComb, cargas, calidad, ratePromedio, mesesBasico, esFletero };
 }
 
 // ─── componentes chicos ──────────────────────────────────────────────────────
@@ -530,6 +536,8 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
   const filas = meses.map(m => {
     const t = tr.filter(x => x.mes === m);
     const r = { mes: m, ingreso: sum(t, x => x.ingreso), chofer: sum(t, x => x.chofer$), comb: sum(t, x => x.comb), gastos: sum(t, x => x.gastos), extra: sum(t, x => x.extra), km: sum(t, x => x.km), tramos: t.length };
+    r.dif = sum(M.difComb.filter(g => g.mes === m), g => g.usd);
+    r.comb += r.dif;
     r.directos = r.chofer + r.comb + r.gastos + r.extra;
     r.margen = r.ingreso - r.directos;
     r.basicos = sum(M.basicos.filter(b => b.mes === m), b => b.usd);
@@ -587,7 +595,7 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
         <ul class="qlist dim" style=${{ margin: 0, paddingLeft: 18, fontSize: 12 }}>
           <li>Ingreso: factura al cliente de cada viaje menos las facturas de fleteros de ese viaje, repartido por km entre sus tramos propios. Solo cuentan los tramos que ya están en una rendición cerrada.</li>
           <li>Chofer (%): el % de viaje de la rendición sobre el monto del tramo en la rendición. Los anticipos no se suman aparte: son adelanto de ese %.</li>
-          <li>Combustible: todas las cargas de la hoja COMBUSTIBLE (efectivo y cuenta corriente), repartidas por km.</li>
+          <li>Combustible: todas las cargas de la hoja COMBUSTIBLE (efectivo y cuenta corriente), repartidas por km, más los gastos generales "DIFERENCIA COMBUSTIBLE" del mes (ajuste contra el resumen de la cuenta corriente; esos no se restan en Gastos generales).</li>
           <li>Gastos de ruta: los gastos cargados en la rendición (peajes y desinfección, aduana, lastre, gomería, estadía, parqueadero, etc.), sin el GAS-OIL, repartidos por km.</li>
           <li>Extra costos fact.: los extra costos cargados en la factura del viaje (Facturación), repartidos por km.</li>
           <li>Margen de viajes: ingreso − chofer − combustible − gastos de ruta − extra costos. Es lo que dejan los viajes antes de sueldos y gastos generales.</li>
@@ -683,7 +691,10 @@ function Combustible({ M, enRango, meses }) {
   const [tipo, setTipo] = useState("GASOIL");
   const u = tipo === "GNC" ? "m³" : "L";
   const cs = M.cargas.filter(c => enRango(c.mes) && c.tipo === tipo);
-  const cant = sum(cs, c => c.cant), gasto = sum(cs, c => c.usd);
+  const cant = sum(cs, c => c.cant), gastoCargas = sum(cs, c => c.usd);
+  // Las diferencias con la cuenta corriente son de gasoil: van al gasto, no al precio por litro.
+  const difs = tipo === "GASOIL" ? M.difComb.filter(g => enRango(g.mes)) : [];
+  const dif = sum(difs, g => g.usd), gasto = gastoCargas + dif;
   const ef = sum(cs.filter(c => c.pagadoCon === "EFECTIVO"), c => c.usd);
   // Consumo: por rendición (cantidad del tipo / km recorridos)
   const rs = M.rends.filter(r => enRango(mesDe(r.fecha)) && r.kmReal > 0 && (tipo === "GNC" ? r.m3 : r.litros) > 0).map(r => {
@@ -699,17 +710,17 @@ function Combustible({ M, enRango, meses }) {
     return { est, pais, mon, n: l.length, q, usd: sum(l, c => c.usd), pUSD: q ? sum(l, c => c.usd) / q : null, pLoc: q ? sum(l, c => moneyNum(c.importe)) / q : null };
   });
   const porPais = [...agrupar(cs, c => c.pais)].map(([k, l]) => ({ l: k, v: sum(l, c => c.cant) ? sum(l, c => c.usd) / sum(l, c => c.cant) : 0, s: num(sum(l, c => c.cant)) + " " + u }));
-  const mensual = meses.map(m => { const l = cs.filter(c => c.mes === m); return { q: sum(l, c => c.cant), usd: sum(l, c => c.usd) }; });
+  const mensual = meses.map(m => { const l = cs.filter(c => c.mes === m); return { q: sum(l, c => c.cant), usd: sum(l, c => c.usd) + sum(difs.filter(g => g.mes === m), g => g.usd) }; });
   const fueraRango = tipo === "GASOIL" ? rs.filter(r => r.cons < 20 || r.cons > 60) : [];
   return html`<div>
     <h2>Consumo de combustible</h2>
     <div class="toolbar"><button class=${"tab" + (tipo === "GASOIL" ? " on" : "")} onClick=${() => { usoEv("combustible_tipo", "GASOIL"); setTipo("GASOIL"); }}>Gasoil (litros)</button>
       <button class=${"tab" + (tipo === "GNC" ? " on" : "")} onClick=${() => { usoEv("combustible_tipo", "GNC"); setTipo("GNC"); }}>GNC (m³)</button></div>
-    <div class="nota">Cargas de la hoja COMBUSTIBLE por fecha de carga. El consumo se calcula por rendición: ${u} cargados ÷ km recorridos (odómetro; si falta, km reales cargados) × 100.</div>
+    <div class="nota">Cargas de la hoja COMBUSTIBLE por fecha de carga${tipo === "GASOIL" ? ", más los ajustes \"DIFERENCIA COMBUSTIBLE\" de gastos generales en el gasto" : ""}. El consumo se calcula por rendición: ${u} cargados ÷ km recorridos (odómetro; si falta, km reales cargados) × 100.</div>
     <div class="kpis">
       <${Kpi} l=${"Cantidad cargada"} v=${num(cant) + " " + u} s=${cs.length + " cargas"} />
-      <${Kpi} l="Gasto" v=${usd(gasto)} s=${"efectivo del chofer: " + pct(gasto ? ef / gasto * 100 : null)} />
-      <${Kpi} l=${"Precio promedio por " + u} v=${cant ? "US$ " + nf2.format(gasto / cant) : "—"} />
+      <${Kpi} l="Gasto" v=${usd(gasto)} s=${(difs.length ? "incluye diferencias con cta. cte.: " + usd(dif) + " · " : "") + "efectivo del chofer: " + pct(gastoCargas ? ef / gastoCargas * 100 : null)} />
+      <${Kpi} l=${"Precio promedio por " + u} v=${cant ? "US$ " + nf2.format(gastoCargas / cant) : "—"} s=${difs.length ? "solo cargas, sin las diferencias" : ""} />
       <${Kpi} l=${"Consumo promedio"} v=${consProm == null ? "—" : nf1.format(consProm) + " " + u + "/100 km"} s=${rs.length + " rendiciones con km"} />
       <${Kpi} l="Costo por km" v=${sum(rs, r => r.km) ? "US$ " + nf2.format(sum(rs, r => r.usdKm * r.km) / sum(rs, r => r.km)) : "—"} />
     </div>
