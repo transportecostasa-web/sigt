@@ -11041,7 +11041,7 @@ function Module7({
   const [gastos, setGastos] = useState([]);
   const [fletLiqs, setFletLiqs] = useState([]); // para saber si ya se le descontó al fletero
   // El servidor viejo ignora el reparto por %: hasta que avise que lo soporta no se ofrece
-  const [soportaReparto, setSoportaReparto] = useState(false);
+  const [soportaReparto, setSoportaReparto] = useState(null); // null = todavia no se sabe
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState("list");
 
@@ -11064,7 +11064,17 @@ function Module7({
     setLoading(true);
     const [r, f] = await Promise.all([cachedGet("getGastosGenerales", "gastosGenerales"), cachedGet("getFleterosLiq", "fleterosLiq")]);
     if (r.ok) setGastos(r.data);
-    if (r.ok) setSoportaReparto(!!r.soportaReparto);
+    if (r.ok && r.soportaReparto !== undefined) setSoportaReparto(!!r.soportaReparto);
+    // Si la lista vino de la carga inicial de la app, no trae el aviso del servidor:
+    // se pregunta por detras (sin bloquear la pantalla) y se guarda para la proxima.
+    if (r.ok && r.soportaReparto === undefined) {
+      gasCall("getGastosGenerales").then(r2 => {
+        if (!r2 || !r2.ok) return;
+        _cache.gastosGenerales = r2.data;
+        _cacheExtras.gastosGenerales = { soportaReparto: r2.soportaReparto };
+        setSoportaReparto(!!r2.soportaReparto);
+      });
+    }
     if (f && f.ok) setFletLiqs(f.data || []);
     setLoading(false);
   }
@@ -11215,7 +11225,7 @@ function RepartoInput({ etiqueta, opciones, items, onChange, placeholder, habili
       varios && h("button", { type: "button", className: "btn btn-secondary btn-sm btn-icon", title: "Quitar", onClick: () => { const l = items.filter((_, j) => j !== i); onChange(l.length > 1 ? repartir(l) : l.map(y => ({ ...y, pct: "" }))); } }, "✕"))),
     h("div", { style: { display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" } },
       h("button", { type: "button", className: "btn btn-secondary btn-sm", disabled: !habilitado || !items[items.length - 1].v,
-        title: !habilitado ? "Disponible cuando se publique la nueva versión del servidor" : !items[items.length - 1].v ? "Elegí primero " + etiqueta : "Repartir el gasto entre varios",
+        title: habilitado === null ? "Verificando con el servidor..." : !habilitado ? "Disponible cuando se publique la nueva versión del servidor" : !items[items.length - 1].v ? "Elegí primero " + etiqueta : "Repartir el gasto entre varios",
         onClick: () => onChange(repartir([...items, { v: "", pct: "" }])) }, "+ Agregar otro"),
       varios && h("span", { style: { fontSize: 12, fontWeight: 600, color: sumaOk ? "var(--success)" : "var(--danger)" } }, "Suma: ", fmtPctGG(Math.round(suma * 100) / 100), sumaOk ? " ✓" : " (tiene que dar 100%)")));
 }
