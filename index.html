@@ -953,6 +953,24 @@ function compararValores(av, bv) {
   return sa.localeCompare(sb, "es-AR", { numeric: true, sensitivity: "base" });
 }
 
+// ── Reparto de un gasto general entre varias patentes / choferes ──
+// La columna "reparto" guarda {"patente":[["AB123CD",60],["AC456EF",40]],"chofer":[...]}
+// solo cuando hay 2 o mas; "patente"/"chofer" guardan la lista separada por coma.
+// Devuelve siempre [{ v, pct }]: un solo valor = 100 %.
+function repartoGG(g, campo) {
+  let r = g && g.reparto;
+  if (r && typeof r === "string") { try { r = JSON.parse(r); } catch (e) { r = null; } }
+  const l = r && Array.isArray(r[campo]) && r[campo].length > 1 ? r[campo] : null;
+  if (l) return l.map(x => ({ v: String(x[0] || "").trim(), pct: Number(x[1]) || 0 })).filter(x => x.v);
+  const v = String((g && g[campo]) || "").trim();
+  return v ? [{ v, pct: 100 }] : [];
+}
+function fmtPctGG(p) { return Number(p || 0).toLocaleString("es-AR", { maximumFractionDigits: 2 }) + "%"; }
+function textoRepartoGG(g, campo) {
+  const l = repartoGG(g, campo);
+  return l.length > 1 ? l.map(x => x.v + " " + fmtPctGG(x.pct)).join(" · ") : (l[0] ? l[0].v : "");
+}
+
 function fmtNum(n) {
   if (n === null || n === undefined || n === "") return "—";
   return Number(n).toLocaleString("es-AR", {
@@ -5648,7 +5666,7 @@ function CajaDetalle({
     key: g.id
   }, /*#__PURE__*/React.createElement("td", null, fmtDate(g.fechaGasto)), /*#__PURE__*/React.createElement("td", null, g.tipoGasto || "—"), /*#__PURE__*/React.createElement("td", {
     style: mono
-  }, g.patente || "—"), /*#__PURE__*/React.createElement("td", null, g.chofer || "—"), /*#__PURE__*/React.createElement("td", {
+  }, textoRepartoGG(g, "patente") || "—"), /*#__PURE__*/React.createElement("td", null, textoRepartoGG(g, "chofer") || "—"), /*#__PURE__*/React.createElement("td", {
     style: { fontSize: 11, color: "var(--text3)" }
   }, g.observaciones || ""), /*#__PURE__*/React.createElement("td", {
     style: { ...mono, textAlign: "right" }
@@ -5693,7 +5711,7 @@ function calcularInformeCaja({ persona, desde, hasta, movimientos, entregas, gas
     })),
     ...(gastos || []).filter(g => (g.responsablePago || "") === persona).map(g => ({
       iso: isoFechaCaja(g.fechaGasto), concepto: "Gasto general",
-      desc: unir([g.tipoGasto, g.patente, g.chofer, g.observaciones]), monto: Number(g.monto || 0), moneda: g.divisa || "ARS", alta: String(g.createdAt || "")
+      desc: unir([g.tipoGasto, textoRepartoGG(g, "patente"), textoRepartoGG(g, "chofer"), g.observaciones]), monto: Number(g.monto || 0), moneda: g.divisa || "ARS", alta: String(g.createdAt || "")
     }))
   ].filter(m => primera && m.iso && m.iso >= primera)
     .sort((a, b) => a.iso.localeCompare(b.iso) || a.alta.localeCompare(b.alta));
@@ -11012,6 +11030,8 @@ function Module7({
 }) {
   const [gastos, setGastos] = useState([]);
   const [fletLiqs, setFletLiqs] = useState([]); // para saber si ya se le descontó al fletero
+  // El servidor viejo ignora el reparto por %: hasta que avise que lo soporta no se ofrece
+  const [soportaReparto, setSoportaReparto] = useState(false);
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState("list");
 
@@ -11034,6 +11054,7 @@ function Module7({
     setLoading(true);
     const [r, f] = await Promise.all([cachedGet("getGastosGenerales", "gastosGenerales"), cachedGet("getFleterosLiq", "fleterosLiq")]);
     if (r.ok) setGastos(r.data);
+    if (r.ok) setSoportaReparto(!!r.soportaReparto);
     if (f && f.ok) setFletLiqs(f.data || []);
     setLoading(false);
   }
@@ -11073,27 +11094,31 @@ function Module7({
   }, {
     key: "patente",
     label: "Patente",
-    render: v => /*#__PURE__*/React.createElement("span", {
+    render: (v, row) => /*#__PURE__*/React.createElement("span", {
       style: {
         fontFamily: "var(--mono)",
         fontSize: 12
       }
-    }, v || "—")
+    }, textoRepartoGG(row, "patente") || "—")
   }, {
     key: "_fletero",
     label: "Fletero",
     sortable: false,
     render: (v, row) => {
-      if (!row.patente || !esVehiculoFletero(dropdowns, row.patente)) return /*#__PURE__*/React.createElement("span", { style: { color: "var(--text3)" } }, "—");
-      const liq = descontadoEn[String(row.id)];
-      return liq
-        ? /*#__PURE__*/React.createElement("span", { className: "badge badge-green", title: "Descontado en la liquidación " + liq.id }, "Descontado")
-        : /*#__PURE__*/React.createElement("span", { className: "badge badge-yellow", title: "Vehículo de " + duenoVehiculo(dropdowns, row.patente) + ": se descuenta al liquidar esa patente en Fleteros" }, "Pendiente");
+      // Con reparto, cada patente de fletero se descuenta por su parte
+      const pats = repartoGG(row, "patente").filter(p => esVehiculoFletero(dropdowns, p.v));
+      if (!pats.length) return /*#__PURE__*/React.createElement("span", { style: { color: "var(--text3)" } }, "—");
+      const varias = repartoGG(row, "patente").length > 1;
+      const liqDe = p => descontadoEn[String(row.id) + (varias ? "|" + normPatente(p.v) : "")];
+      const pend = pats.filter(p => !liqDe(p));
+      return !pend.length
+        ? /*#__PURE__*/React.createElement("span", { className: "badge badge-green", title: "Descontado en " + [...new Set(pats.map(p => liqDe(p).id))].join(", ") }, "Descontado")
+        : /*#__PURE__*/React.createElement("span", { className: "badge badge-yellow", title: pend.map(p => p.v + (varias ? " (" + fmtPctGG(p.pct) + ")" : "") + ", de " + duenoVehiculo(dropdowns, p.v)).join(" · ") + ": se descuenta al liquidar esa patente en Fleteros" }, "Pendiente");
     }
   }, {
     key: "chofer",
     label: "Chofer",
-    render: v => v || "—"
+    render: (v, row) => textoRepartoGG(row, "chofer") || "—"
   }, {
     key: "observaciones",
     label: "Obs.",
@@ -11123,6 +11148,7 @@ function Module7({
     }, " · ", fmtDT(v)))
   }];
   if (view === "form") return /*#__PURE__*/React.createElement(GastoGeneralForm, {
+    soportaReparto: soportaReparto,
     dropdowns: dropdowns,
     vehiculos: vehiculos,
     onSave: handleSave,
@@ -11158,19 +11184,59 @@ function Module7({
     ordenInicial: { key: "fechaGasto", dir: "desc" }
   }));
 }
+// Una o varias patentes / choferes con su %. Con una sola no se pide %.
+// Al agregar o quitar una fila se reparte en partes iguales (se puede corregir).
+function partesIgualesGG(n) {
+  const base = Math.floor(10000 / n) / 100;
+  return Array.from({ length: n }, (_, i) => i === n - 1 ? Math.round((100 - base * (n - 1)) * 100) / 100 : base);
+}
+function RepartoInput({ etiqueta, opciones, items, onChange, placeholder, habilitado }) {
+  const h = React.createElement;
+  const varios = items.length > 1;
+  const repartir = lista => { const p = partesIgualesGG(lista.length); return lista.map((x, i) => ({ ...x, pct: String(p[i]).replace(".", ",") })); };
+  const poner = (i, k, val) => onChange(items.map((x, j) => j === i ? { ...x, [k]: val } : x));
+  const suma = items.reduce((a, x) => a + (Number(String(x.pct).replace(",", ".")) || 0), 0);
+  const sumaOk = Math.abs(suma - 100) <= 0.01;
+  return h("div", null,
+    items.map((x, i) => h("div", { key: i, style: { display: "flex", gap: 6, alignItems: "center", marginBottom: 6 } },
+      h("div", { style: { flex: 1, minWidth: 0 } }, h(SearchableSelect, { options: opciones.filter(o => o === x.v || !items.some(y => y.v === o)), value: x.v, onChange: v => poner(i, "v", v), placeholder })),
+      varios && h("input", { className: "form-input", style: { width: 78, textAlign: "right", fontFamily: "var(--mono)" }, inputMode: "decimal", value: x.pct, onChange: e => poner(i, "pct", e.target.value.replace(/[^0-9.,]/g, "")), title: "% del gasto para " + (x.v || "esta fila") }),
+      varios && h("span", { style: { fontSize: 12, color: "var(--text3)" } }, "%"),
+      varios && h("button", { type: "button", className: "btn btn-secondary btn-sm btn-icon", title: "Quitar", onClick: () => { const l = items.filter((_, j) => j !== i); onChange(l.length > 1 ? repartir(l) : l.map(y => ({ ...y, pct: "" }))); } }, "✕"))),
+    h("div", { style: { display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" } },
+      h("button", { type: "button", className: "btn btn-secondary btn-sm", disabled: !habilitado || !items[items.length - 1].v,
+        title: !habilitado ? "Disponible cuando se publique la nueva versión del servidor" : !items[items.length - 1].v ? "Elegí primero " + etiqueta : "Repartir el gasto entre varios",
+        onClick: () => onChange(repartir([...items, { v: "", pct: "" }])) }, "+ Agregar otro"),
+      varios && h("span", { style: { fontSize: 12, fontWeight: 600, color: sumaOk ? "var(--success)" : "var(--danger)" } }, "Suma: ", fmtPctGG(Math.round(suma * 100) / 100), sumaOk ? " ✓" : " (tiene que dar 100%)")));
+}
+// Valida una lista de RepartoInput. Devuelve "" si esta bien o el mensaje de error.
+function errorRepartoGG(items, nombre) {
+  if (items.length < 2) return "";
+  if (items.some(x => !x.v)) return "Falta elegir " + nombre;
+  let suma = 0;
+  for (const x of items) {
+    const p = Number(String(x.pct).replace(",", "."));
+    if (!(p > 0 && p < 100)) return "Cada % tiene que ser mayor a 0 y menor a 100";
+    suma += p;
+  }
+  return Math.abs(suma - 100) > 0.01 ? "Los % suman " + fmtPctGG(Math.round(suma * 100) / 100) + ", tienen que sumar 100%" : "";
+}
+const listaRepartoGG = items => items.length > 1 ? items.map(x => [x.v, Math.round(Number(String(x.pct).replace(",", ".")) * 100) / 100]) : null;
+
 function GastoGeneralForm({
   dropdowns,
   vehiculos,
   onSave,
-  onBack
+  onBack,
+  soportaReparto
 }) {
   const [fechaGasto, setFechaGasto] = useState(() => toInputDate(new Date())); // hoy por defecto, editable
   const [tipoGasto, setTipoGasto] = useState("");
   const [observaciones, setObservaciones] = useState("");
   const [monto, setMonto] = useState("");
   const [divisa, setDivisa] = useState("ARS"); // casi todos los gastos son en pesos
-  const [patente, setPatente] = useState("");
-  const [chofer, setChofer] = useState("");
+  const [patentes, setPatentes] = useState([{ v: "", pct: "" }]);
+  const [choferes, setChoferes] = useState([{ v: "", pct: "" }]);
   const [responsablePago, setResponsablePago] = useState("");
   // En cuántos meses se reparte el costo en Tableros (neumáticos: 24). 1 = todo en el mes.
   const [mesesProrrateo, setMesesProrrateo] = useState("1");
@@ -11187,6 +11253,9 @@ function GastoGeneralForm({
     if (!responsablePago) e.responsablePago = "Requerido";
     const mp = Number(mesesProrrateo);
     if (!Number.isInteger(mp) || mp < 1 || mp > 120) e.mesesProrrateo = "Entre 1 y 120";
+    const ep = errorRepartoGG(patentes, "la patente"), ec = errorRepartoGG(choferes, "el chofer");
+    if (ep) e.patente = ep;
+    if (ec) e.chofer = ec;
     setErrors(e);
     return Object.keys(e).length === 0;
   }
@@ -11201,8 +11270,12 @@ function GastoGeneralForm({
       observaciones,
       monto: String(monto),
       divisa,
-      patente,
-      chofer,
+      // Con varias: la lista separada por coma + el reparto con los %
+      patente: patentes.map(x => x.v).filter(Boolean).join(", "),
+      chofer: choferes.map(x => x.v).filter(Boolean).join(", "),
+      reparto: (listaRepartoGG(patentes) || listaRepartoGG(choferes))
+        ? JSON.stringify({ ...(listaRepartoGG(patentes) ? { patente: listaRepartoGG(patentes) } : {}), ...(listaRepartoGG(choferes) ? { chofer: listaRepartoGG(choferes) } : {}) })
+        : "",
       responsablePago,
       mesesProrrateo: Number(mesesProrrateo)
     });
@@ -11301,11 +11374,15 @@ function GastoGeneralForm({
       color: "var(--text3)",
       fontWeight: 400
     }
-  }, "(opcional)")), /*#__PURE__*/React.createElement(SearchableSelect, {
-    options: vehiculos,
-    value: patente,
-    onChange: setPatente,
-    placeholder: "Seleccionar vehículo..."
+  }, "(opcional)"), " ", errors.patente && /*#__PURE__*/React.createElement("span", {
+    className: "form-error"
+  }, errors.patente)), /*#__PURE__*/React.createElement(RepartoInput, {
+    etiqueta: "una patente",
+    opciones: vehiculos,
+    items: patentes,
+    onChange: setPatentes,
+    placeholder: "Seleccionar vehículo...",
+    habilitado: soportaReparto
   })), /*#__PURE__*/React.createElement("div", {
     className: "form-group"
   }, /*#__PURE__*/React.createElement("label", {
@@ -11315,11 +11392,15 @@ function GastoGeneralForm({
       color: "var(--text3)",
       fontWeight: 400
     }
-  }, "(opcional)")), /*#__PURE__*/React.createElement(SearchableSelect, {
-    options: dropdowns.CHOFERES || [],
-    value: chofer,
-    onChange: setChofer,
-    placeholder: "Seleccionar chofer..."
+  }, "(opcional)"), " ", errors.chofer && /*#__PURE__*/React.createElement("span", {
+    className: "form-error"
+  }, errors.chofer)), /*#__PURE__*/React.createElement(RepartoInput, {
+    etiqueta: "un chofer",
+    opciones: dropdowns.CHOFERES || [],
+    items: choferes,
+    onChange: setChoferes,
+    placeholder: "Seleccionar chofer...",
+    habilitado: soportaReparto
   })), /*#__PURE__*/React.createElement("div", {
     className: "form-group"
   }, /*#__PURE__*/React.createElement("label", {
@@ -11470,7 +11551,9 @@ function Module8({
   // generales cargados a esta patente o a sus semis (modulo 7). Se eligen con un
   // check; lo que entra en una liquidacion no vuelve a ofrecerse.
   const claveEntregaFlet = e => "ENT|" + String(e.id) + "|" + String(e.moneda || "ARS");
-  const claveGastoFlet = g => "GG|" + String(g.id);
+  // Un gasto repartido entre varias patentes genera una clave por patente
+  // (GG|id|PATENTE); el de una sola mantiene la clave de siempre (GG|id).
+  const claveGastoFlet = g => g._clave || "GG|" + String(g.id);
   const usadosAuto = useMemo(() => {
     const u = new Set();
     (liqs || []).forEach(l => (l.descuentos || []).forEach(d => { if (d && d.origenId) u.add(String(d.origenId)); }));
@@ -11486,6 +11569,12 @@ function Module8({
     if (!selPatente) return [];
     const patentes = [normPatente(selPatente), ...semisPatente.filter(sm => esVehiculoFletero(dropdowns, sm)).map(normPatente)];
     return (gastosGen || [])
+      .flatMap(g => {
+        const l = repartoGG(g, "patente");
+        if (l.length < 2) return [g];
+        return l.map(p => ({ ...g, patente: p.v, _pct: p.pct, _montoTotal: Number(g.monto || 0),
+          monto: Math.round(Number(g.monto || 0) * p.pct) / 100, _clave: "GG|" + String(g.id) + "|" + normPatente(p.v) }));
+      })
       .filter(g => g.patente && patentes.includes(normPatente(g.patente)) && !usadosAuto.has(claveGastoFlet(g)))
       .sort((a, b) => (toInputDate(a.fechaGasto) || "").localeCompare(toInputDate(b.fechaGasto) || ""));
   }, [gastosGen, selPatente, semisPatente, usadosAuto, dropdowns]);
@@ -11503,7 +11592,7 @@ function Module8({
     gastosPend.forEach(g => {
       if (incAuto[claveGastoFlet(g)]) out.push({
         fecha: toInputDate(g.fechaGasto), tipo: "GASTO GENERAL",
-        detalle: [g.tipoGasto, g.patente, g.observaciones].filter(Boolean).join(" · "),
+        detalle: [g.tipoGasto, g.patente, g._pct ? fmtPctGG(g._pct) + " de " + fmtNum(g._montoTotal) + " " + (g.divisa || "ARS") : "", g.observaciones].filter(Boolean).join(" · "),
         chofer: g.chofer || "", semi: normPatente(g.patente) === normPatente(selPatente) ? "" : (g.patente || ""),
         monto: Number(g.monto || 0), divisa: g.divisa || "ARS",
         origen: "gasto", origenId: claveGastoFlet(g)
@@ -12020,7 +12109,7 @@ function Module8({
                     h("td", { style: { fontSize: 12 } }, e.formaPago || "—"),
                     h("td", { style: { fontSize: 11, color: "var(--text3)" } }, e.obs || ""),
                     h("td", { style: { textAlign: "right", fontFamily: "var(--mono)", whiteSpace: "nowrap" } }, fmtNum(e.monto), " ", e.moneda || "ARS"));
-                })))),
+                }))))),
             gastosPend.length > 0 && h(React.Fragment, null,
               h("div", { style: { fontWeight: 600, fontSize: 13, margin: "6px 0" } }, "\u{1F6D2} Gastos generales (", gastosPend.length, ")"),
               h("div", { className: "table-wrap" }, h("table", null,
@@ -12031,11 +12120,11 @@ function Module8({
                     h("td", null, chk(k)),
                     h("td", { style: { whiteSpace: "nowrap" } }, fmtDate(g.fechaGasto)),
                     h("td", { style: { fontSize: 12 } }, g.tipoGasto || "—"),
-                    h("td", { style: { fontFamily: "var(--mono)", fontSize: 12 } }, g.patente || "—"),
+                    h("td", { style: { fontFamily: "var(--mono)", fontSize: 12 } }, g.patente || "—", g._pct ? h("span", { style: { fontFamily: "var(--font)", color: "var(--text3)" }, title: "Parte de un gasto de " + fmtNum(g._montoTotal) + " " + (g.divisa || "ARS") }, " (" + fmtPctGG(g._pct) + ")") : null),
                     h("td", { style: { fontSize: 11, color: "var(--text3)" } }, g.observaciones || ""),
                     h("td", { style: { fontSize: 12 } }, g.responsablePago || "—"),
                     h("td", { style: { textAlign: "right", fontFamily: "var(--mono)", whiteSpace: "nowrap" } }, fmtNum(g.monto), " ", g.divisa || "ARS"));
-                })))))))));
+                }))))))));
   })(), /*#__PURE__*/React.createElement("div", {
     className: "card",
     style: { marginBottom: 16 }

@@ -416,11 +416,22 @@ function construirModelo(raw, fx) {
     const mes = periodoAMes(x.periodo);
     return { mes, usd: toUSD(x.monto, x.moneda || "ARS", iso(x.fechaPago) || (mes ? mes + "-15" : "")) };
   }).filter(x => x.mes);
+  // Reparto entre varias patentes / choferes (columna "reparto" de SIGT, JSON con %).
+  // Sin reparto: un solo valor al 100 %.
+  const repartoDe = (g, campo) => {
+    let r = g.reparto;
+    if (r && typeof r === "string") { try { r = JSON.parse(r); } catch (e) { r = null; } }
+    const l = r && Array.isArray(r[campo]) && r[campo].length > 1 ? r[campo] : null;
+    const v = String(g[campo] || "").trim();
+    return (l ? l.map(x => ({ v: String(x[0] || "").trim(), pct: Number(x[1]) || 0 })) : v ? [{ v, pct: 100 }] : []).filter(x => x.v);
+  };
+  const textoReparto = l => l.length > 1 ? l.map(x => x.v + " " + nf0.format(x.pct) + "%").join(" · ") : l[0] ? l[0].v : "";
   const ggTodos = (raw.gastosGenerales || []).map(g => {
+    const pats = repartoDe(g, "patente").map(x => ({ ...x, v: x.v.toUpperCase() })), chofs = repartoDe(g, "chofer");
     const f = iso(g.fechaGasto) || iso(g.createdAt);
     return { id: g.id, fecha: f, mes: mesDe(f), tipo: String(g.tipoGasto || "").trim().toUpperCase() || "(sin tipo)", obs: g.observaciones || "",
       monto: moneyNum(g.monto), divisa: g.divisa || "ARS", usd: toUSD(g.monto, g.divisa || "ARS", f),
-      patente: String(g.patente || "").trim().toUpperCase(), chofer: String(g.chofer || "").trim(), responsable: String(g.responsablePago || "").trim() || "—",
+      patente: textoReparto(pats), chofer: textoReparto(chofs), pats, chofs, responsable: String(g.responsablePago || "").trim() || "—",
       meses: Math.min(Math.max(Math.round(Number(g.mesesProrrateo) || 1), 1), 120) };
   });
   // "DIFERENCIA COMBUSTIBLE": ajuste mensual entre lo rendido y el resumen de la
@@ -637,7 +648,7 @@ function Viajes({ M, enRango, inclAbiertas }) {
   const clave = x => dim === "tractor" || dim === "semi" ? (normPat(x[dim]) ? x[dim].toUpperCase() : "—") : x[dim];
   // gastos generales con patente: se suman al tractor o semi
   const ggPorPat = {};
-  if (ggUnidad && (dim === "tractor" || dim === "semi")) M.ggImp.filter(g => enRango(g.mes) && g.patente).forEach(g => { const k = normPat(g.patente); ggPorPat[k] = (ggPorPat[k] || 0) + g.usd; });
+  if (ggUnidad && (dim === "tractor" || dim === "semi")) M.ggImp.filter(g => enRango(g.mes) && g.pats.length).forEach(g => g.pats.forEach(p => { const k = normPat(p.v); ggPorPat[k] = (ggPorPat[k] || 0) + g.usd * p.pct / 100; }));
   const grupos = [...agrupar(tr, clave)].map(([k, l]) => {
     const r = { g: k, tramos: l.length, viajes: new Set(l.map(x => x.tripId)).size, km: sum(l, x => x.km), ingreso: sum(l, x => x.ingreso), chofer: sum(l, x => x.chofer$),
       comb: sum(l, x => x.comb), gastos: sum(l, x => x.gastos), extra: sum(l, x => x.extra), est: l.some(x => x.choferEst || x.fuente !== "factura"), lista: l };
@@ -771,6 +782,9 @@ function GastosGenerales({ M, enRango, meses }) {
   const prorr = sum(g.filter(x => x.meses > 1), x => x.usd);
   const por = (clave, vacio) => [...agrupar(g, x => clave(x) || vacio)].map(([k, l]) => ({ l: k, v: sum(l, x => x.usd), s: nGastos(l) + "" })).sort((a, b) => b.v - a.v);
   const porTipo = por(x => x.tipo, "(sin tipo)");
+  // Por patente / chofer: un gasto repartido suma a cada uno su %
+  const porReparto = (campo, vacio) => [...agrupar(g.flatMap(x => x[campo].length ? x[campo].map(p => ({ ...x, _k: p.v, usd: x.usd * p.pct / 100 })) : [{ ...x, _k: vacio }]), x => x._k)]
+    .map(([k, l]) => ({ l: k, v: sum(l, x => x.usd), s: nGastos(l) + "" })).sort((a, b) => b.v - a.v);
   return html`<div>
     <h2>Gastos generales</h2>
     <div class="nota">El tipo de gasto es texto libre: se agrupa tal como está escrito (en mayúsculas). Usá el buscador para juntar variantes, por ejemplo "gomer" o "lavad".</div>
@@ -788,8 +802,8 @@ function GastosGenerales({ M, enRango, meses }) {
     <div class="grid2">
       <div class="card"><h3>Por tipo (los 15 mayores)</h3><${Barras} fmt=${usd} color="var(--s4)" items=${porTipo.slice(0, 15)} /></div>
       <div class="card"><h3>Por responsable del pago</h3><${Barras} fmt=${usd} color="var(--s4)" items=${por(x => x.responsable, "—").slice(0, 15)} /></div>
-      <div class="card"><h3>Por patente</h3><${Barras} fmt=${usd} color="var(--s5)" items=${por(x => x.patente, "(sin patente)").slice(0, 15)} /></div>
-      <div class="card"><h3>Por chofer</h3><${Barras} fmt=${usd} color="var(--s5)" items=${por(x => x.chofer, "(sin chofer)").slice(0, 15)} /></div>
+      <div class="card"><h3>Por patente</h3><${Barras} fmt=${usd} color="var(--s5)" items=${porReparto("pats", "(sin patente)").slice(0, 15)} /></div>
+      <div class="card"><h3>Por chofer</h3><${Barras} fmt=${usd} color="var(--s5)" items=${porReparto("chofs", "(sin chofer)").slice(0, 15)} /></div>
     </div>
     <div class="card" style=${{ marginTop: 16 }}><h3>Todos los tipos</h3>
       <${Tabla} alto="320px" filas=${porTipo} orden=${{ k: "v", d: "desc" }} cols=${[{ k: "l", t: "Tipo de gasto" }, { k: "s", t: "Cantidad", n: 1, v: r => Number(r.s), f: num }, { k: "v", t: "Total", n: 1, f: usd }, { k: "p", t: "% del total", n: 1, v: r => tot ? r.v / tot * 100 : 0, f: pct }]} />
