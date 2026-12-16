@@ -11066,6 +11066,11 @@ function Module7({
       }
     }, fmtNum(v), " ", row.divisa)
   }, {
+    key: "mesesProrrateo",
+    label: "Prorrateo",
+    align: "right",
+    render: v => Number(v) > 1 ? Number(v) + " meses" : "—"
+  }, {
     key: "patente",
     label: "Patente",
     render: v => /*#__PURE__*/React.createElement("span", {
@@ -11167,6 +11172,8 @@ function GastoGeneralForm({
   const [patente, setPatente] = useState("");
   const [chofer, setChofer] = useState("");
   const [responsablePago, setResponsablePago] = useState("");
+  // En cuántos meses se reparte el costo en Tableros (neumáticos: 24). 1 = todo en el mes.
+  const [mesesProrrateo, setMesesProrrateo] = useState("1");
   // ID del gasto fijado al abrir el formulario: un reintento no lo duplica
   const [gastoId] = useState(() => "GG-" + Date.now());
   const [errors, setErrors] = useState({});
@@ -11178,6 +11185,8 @@ function GastoGeneralForm({
     // Sin responsable de pago el gasto queda huérfano: no se puede saber de
     // qué caja salió la plata y no aparece en el detalle de Caja.
     if (!responsablePago) e.responsablePago = "Requerido";
+    const mp = Number(mesesProrrateo);
+    if (!Number.isInteger(mp) || mp < 1 || mp > 120) e.mesesProrrateo = "Entre 1 y 120";
     setErrors(e);
     return Object.keys(e).length === 0;
   }
@@ -11194,7 +11203,8 @@ function GastoGeneralForm({
       divisa,
       patente,
       chofer,
-      responsablePago
+      responsablePago,
+      mesesProrrateo: Number(mesesProrrateo)
     });
     setSaving(false);
   }
@@ -11261,7 +11271,26 @@ function GastoGeneralForm({
     onChange: e => setDivisa(e.target.value)
   }, CURRENCIES.map(c => /*#__PURE__*/React.createElement("option", {
     key: c
-  }, c))))), /*#__PURE__*/React.createElement("div", {
+  }, c)))), /*#__PURE__*/React.createElement("div", {
+    className: "form-group",
+    style: {
+      maxWidth: 220
+    }
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "form-label"
+  }, "Prorratear en (meses) ", errors.mesesProrrateo && /*#__PURE__*/React.createElement("span", {
+    className: "form-error"
+  }, errors.mesesProrrateo)), /*#__PURE__*/React.createElement("input", {
+    className: "form-input",
+    type: "number",
+    min: 1,
+    max: 120,
+    step: 1,
+    value: mesesProrrateo,
+    onChange: e => setMesesProrrateo(e.target.value)
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "form-hint"
+  }, "1 = todo en el mes. Ej.: neumáticos 24."))), /*#__PURE__*/React.createElement("div", {
     className: "form-row"
   }, /*#__PURE__*/React.createElement("div", {
     className: "form-group"

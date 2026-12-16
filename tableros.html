@@ -420,7 +420,8 @@ function construirModelo(raw, fx) {
     const f = iso(g.fechaGasto) || iso(g.createdAt);
     return { id: g.id, fecha: f, mes: mesDe(f), tipo: String(g.tipoGasto || "").trim().toUpperCase() || "(sin tipo)", obs: g.observaciones || "",
       monto: moneyNum(g.monto), divisa: g.divisa || "ARS", usd: toUSD(g.monto, g.divisa || "ARS", f),
-      patente: String(g.patente || "").trim().toUpperCase(), chofer: String(g.chofer || "").trim(), responsable: String(g.responsablePago || "").trim() || "—" };
+      patente: String(g.patente || "").trim().toUpperCase(), chofer: String(g.chofer || "").trim(), responsable: String(g.responsablePago || "").trim() || "—",
+      meses: Math.min(Math.max(Math.round(Number(g.mesesProrrateo) || 1), 1), 120) };
   });
   // "DIFERENCIA COMBUSTIBLE": ajuste mensual entre lo rendido y el resumen de la
   // cuenta corriente (negativo si en las rendiciones hay más). Es combustible, no
@@ -428,6 +429,11 @@ function construirModelo(raw, fx) {
   const esDifComb = g => /^DIFERENCIA\s+(DE\s+)?COMBUSTIBLE/.test(g.tipo);
   const difComb = ggTodos.filter(esDifComb);
   const gg = ggTodos.filter(g => !esDifComb(g));
+  // Imputado al mes: un gasto con "mesesProrrateo" N se reparte en N cuotas
+  // iguales desde el mes de compra (en USD a la cotización del día de compra).
+  const sumarMeses = (mes, k) => { const [a, m] = mes.split("-").map(Number); const t = a * 12 + (m - 1) + k; return Math.floor(t / 12) + "-" + String(t % 12 + 1).padStart(2, "0"); };
+  const ggImp = gg.flatMap(g => !g.mes || g.meses <= 1 ? [{ ...g, cuota: "" }] :
+    Array.from({ length: g.meses }, (_, k) => ({ ...g, mes: sumarMeses(g.mes, k), usd: g.usd / g.meses, cuota: (k + 1) + "/" + g.meses })));
   const cargas = (raw.combustible || []).map(c => {
     const f = iso(c.fecha);
     const R = fuelRend[String(c.rendicionId)];
@@ -448,7 +454,7 @@ function construirModelo(raw, fx) {
   const mesesBasico = new Set(basicos.map(b => b.mes));
   const mesesAdm = new Set(sueldosAdm.map(x => x.mes));
 
-  return { tramos, rends, basicos, sueldosAdm, mesesAdm, gg, difComb, cargas, calidad, ratePromedio, mesesBasico, esFletero };
+  return { tramos, rends, basicos, sueldosAdm, mesesAdm, gg, ggImp, difComb, cargas, calidad, ratePromedio, mesesBasico, esFletero };
 }
 
 // ─── componentes chicos ──────────────────────────────────────────────────────
@@ -548,7 +554,7 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
     r.delMes = M.tramos.filter(x => x.mes === m).length;
     r.faltan = r.delMes - r.tramos;
     r.incompleto = r.delMes > 0 && r.faltan / r.delMes > 0.2;
-    r.gg = sum(M.gg.filter(g => g.mes === m), g => g.usd);
+    r.gg = sum(M.ggImp.filter(g => g.mes === m), g => g.usd);
     r.resultado = r.margen - r.basicos - r.adm - r.gg;
     return r;
   });
@@ -601,7 +607,7 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
           <li>Margen de viajes: ingreso − chofer − combustible − gastos de ruta − extra costos. Es lo que dejan los viajes antes de sueldos y gastos generales.</li>
           <li>Básicos: columna básico de RRHH, al mes de la liquidación. Meses sin liquidar no restan básicos.</li>
           <li>Sueldos administrativos: los de RRHH → Administrativos, al mes trabajado (no al de pago), convertidos con la cotización del día de pago. Los anulados no cuentan.</li>
-          <li>Gastos generales: todos los del módulo 7 por fecha del gasto.</li>
+          <li>Gastos generales: todos los del módulo 7 por fecha del gasto. Los que tienen "prorratear en N meses" (ej. neumáticos) se reparten en N cuotas iguales desde el mes de compra.</li>
           <li>ARS a USD con blue promedio; CLP a USD con dólar observado; de la fecha de cada monto.</li>
         </ul>
       </div>
@@ -631,7 +637,7 @@ function Viajes({ M, enRango, inclAbiertas }) {
   const clave = x => dim === "tractor" || dim === "semi" ? (normPat(x[dim]) ? x[dim].toUpperCase() : "—") : x[dim];
   // gastos generales con patente: se suman al tractor o semi
   const ggPorPat = {};
-  if (ggUnidad && (dim === "tractor" || dim === "semi")) M.gg.filter(g => enRango(g.mes) && g.patente).forEach(g => { const k = normPat(g.patente); ggPorPat[k] = (ggPorPat[k] || 0) + g.usd; });
+  if (ggUnidad && (dim === "tractor" || dim === "semi")) M.ggImp.filter(g => enRango(g.mes) && g.patente).forEach(g => { const k = normPat(g.patente); ggPorPat[k] = (ggPorPat[k] || 0) + g.usd; });
   const grupos = [...agrupar(tr, clave)].map(([k, l]) => {
     const r = { g: k, tramos: l.length, viajes: new Set(l.map(x => x.tripId)).size, km: sum(l, x => x.km), ingreso: sum(l, x => x.ingreso), chofer: sum(l, x => x.chofer$),
       comb: sum(l, x => x.comb), gastos: sum(l, x => x.gastos), extra: sum(l, x => x.extra), est: l.some(x => x.choferEst || x.fuente !== "factura"), lista: l };
@@ -756,20 +762,26 @@ function Combustible({ M, enRango, meses }) {
 // ═════════════════════════════════════════════════════════════════════════════
 function GastosGenerales({ M, enRango, meses }) {
   const [q, setQ] = useState("");
+  const [vista, setVista] = useState("imp"); // imp = imputado al mes (cuotas) · pag = pagado en el mes
   // la búsqueda se registra cuando se deja de escribir
   useEffect(() => { if (!q.trim()) return; const t = setTimeout(() => usoEv("busca", q.trim()), 1500); return () => clearTimeout(t); }, [q]);
-  const g = M.gg.filter(x => enRango(x.mes) && (!q || (x.tipo + " " + x.obs + " " + x.patente + " " + x.chofer + " " + x.responsable).toUpperCase().includes(q.toUpperCase())));
+  const g = (vista === "imp" ? M.ggImp : M.gg).filter(x => enRango(x.mes) && (!q || (x.tipo + " " + x.obs + " " + x.patente + " " + x.chofer + " " + x.responsable).toUpperCase().includes(q.toUpperCase())));
   const tot = sum(g, x => x.usd);
-  const por = (clave, vacio) => [...agrupar(g, x => clave(x) || vacio)].map(([k, l]) => ({ l: k, v: sum(l, x => x.usd), s: l.length + "" })).sort((a, b) => b.v - a.v);
+  const nGastos = l => new Set(l.map(x => x.id)).size;
+  const prorr = sum(g.filter(x => x.meses > 1), x => x.usd);
+  const por = (clave, vacio) => [...agrupar(g, x => clave(x) || vacio)].map(([k, l]) => ({ l: k, v: sum(l, x => x.usd), s: nGastos(l) + "" })).sort((a, b) => b.v - a.v);
   const porTipo = por(x => x.tipo, "(sin tipo)");
   return html`<div>
     <h2>Gastos generales</h2>
     <div class="nota">El tipo de gasto es texto libre: se agrupa tal como está escrito (en mayúsculas). Usá el buscador para juntar variantes, por ejemplo "gomer" o "lavad".</div>
-    <div class="toolbar"><input type="text" placeholder="Buscar en tipo, observaciones, patente, chofer, responsable…" value=${q} onInput=${e => setQ(e.target.value)} style=${{ minWidth: 340 }} />${q && html`<button class="btn" onClick=${() => setQ("")}>Limpiar</button>`}</div>
+    <div class="toolbar">
+      <button class=${"tab" + (vista === "imp" ? " on" : "")} title="Los gastos prorrateados suman su cuota en cada mes" onClick=${() => { usoEv("gg_vista", "imputado"); setVista("imp"); }}>Imputado al mes</button>
+      <button class=${"tab" + (vista === "pag" ? " on" : "")} title="Cada gasto entero en el mes en que se pagó" onClick=${() => { usoEv("gg_vista", "pagado"); setVista("pag"); }}>Pagado en el mes</button>
+      <input type="text" placeholder="Buscar en tipo, observaciones, patente, chofer, responsable…" value=${q} onInput=${e => setQ(e.target.value)} style=${{ minWidth: 340 }} />${q && html`<button class="btn" onClick=${() => setQ("")}>Limpiar</button>`}</div>
     <div class="kpis">
-      <${Kpi} l="Total" v=${usd(tot)} s=${g.length + " gastos"} />
+      <${Kpi} l=${vista === "imp" ? "Total imputado" : "Total pagado"} v=${usd(tot)} s=${nGastos(g) + " gastos" + (prorr ? " · prorrateados: " + usd(prorr) : "")} />
       <${Kpi} l="Promedio mensual" v=${usd(meses.length ? tot / meses.length : 0)} s=${meses.length + " meses"} />
-      <${Kpi} l="Con patente" v=${pct(g.length ? g.filter(x => x.patente).length / g.length * 100 : null)} s=${usd(sum(g.filter(x => x.patente), x => x.usd))} />
+      <${Kpi} l="Con patente" v=${pct(nGastos(g) ? nGastos(g.filter(x => x.patente)) / nGastos(g) * 100 : null)} s=${usd(sum(g.filter(x => x.patente), x => x.usd))} />
       <${Kpi} l="Con chofer" v=${pct(g.length ? g.filter(x => x.chofer).length / g.length * 100 : null)} />
     </div>
     <div class="card"><h3>Por mes</h3><${Columnas} meses=${meses} fmt=${v => nf0.format(v / 1000) + "k"} series=${[{ n: "Gastos generales", c: "var(--s4)", vals: meses.map(m => sum(g.filter(x => x.mes === m), x => x.usd)) }]} /></div>
@@ -785,7 +797,7 @@ function GastosGenerales({ M, enRango, meses }) {
     <div class="card"><h3>Gastos</h3>
       <${Tabla} csv="gastos_generales" filas=${g} orden=${{ k: "fecha", d: "desc" }} cols=${[
         { k: "fecha", t: "Fecha" }, { k: "tipo", t: "Tipo" }, { k: "obs", t: "Observaciones" }, { k: "monto", t: "Monto", n: 1, f: (v, r) => nf2.format(v) + " " + r.divisa },
-        { k: "usd", t: "USD", n: 1, f: usd }, { k: "patente", t: "Patente" }, { k: "chofer", t: "Chofer" }, { k: "responsable", t: "Responsable" }]} />
+        { k: "usd", t: vista === "imp" ? "USD del mes" : "USD", n: 1, f: usd }, ...(vista === "imp" ? [{ k: "cuota", t: "Cuota" }, { k: "mes", t: "Mes", f: v => mesLabel(v) }] : [{ k: "meses", t: "Prorrateo", n: 1, f: v => v > 1 ? v + " meses" : "—" }]), { k: "patente", t: "Patente" }, { k: "chofer", t: "Chofer" }, { k: "responsable", t: "Responsable" }]} />
     </div>
   </div>`;
 }
