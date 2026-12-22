@@ -11042,6 +11042,8 @@ function Module7({
   const [fletLiqs, setFletLiqs] = useState([]); // para saber si ya se le descontó al fletero
   // El servidor viejo ignora el reparto por %: hasta que avise que lo soporta no se ofrece
   const [soportaReparto, setSoportaReparto] = useState(null); // null = todavia no se sabe
+  // Igual con el mes de inicio del prorrateo: el servidor viejo no lo guarda
+  const [soportaInicioProrrateo, setSoportaInicioProrrateo] = useState(false);
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState("list");
 
@@ -11065,14 +11067,16 @@ function Module7({
     const [r, f] = await Promise.all([cachedGet("getGastosGenerales", "gastosGenerales"), cachedGet("getFleterosLiq", "fleterosLiq")]);
     if (r.ok) setGastos(r.data);
     if (r.ok && r.soportaReparto !== undefined) setSoportaReparto(!!r.soportaReparto);
+    if (r.ok && r.soportaReparto !== undefined) setSoportaInicioProrrateo(!!r.soportaInicioProrrateo);
     // Si la lista vino de la carga inicial de la app, no trae el aviso del servidor:
     // se pregunta por detras (sin bloquear la pantalla) y se guarda para la proxima.
     if (r.ok && r.soportaReparto === undefined) {
       gasCall("getGastosGenerales").then(r2 => {
         if (!r2 || !r2.ok) return;
         _cache.gastosGenerales = r2.data;
-        _cacheExtras.gastosGenerales = { soportaReparto: r2.soportaReparto };
+        _cacheExtras.gastosGenerales = { soportaReparto: r2.soportaReparto, soportaInicioProrrateo: r2.soportaInicioProrrateo };
         setSoportaReparto(!!r2.soportaReparto);
+        setSoportaInicioProrrateo(!!r2.soportaInicioProrrateo);
       });
     }
     if (f && f.ok) setFletLiqs(f.data || []);
@@ -11110,7 +11114,8 @@ function Module7({
     key: "mesesProrrateo",
     label: "Prorrateo",
     align: "right",
-    render: v => Number(v) > 1 ? Number(v) + " meses" : "—"
+    render: (v, row) => Number(v) > 1 ? Number(v) + " meses" + (row.mesInicioProrrateo ? " desde " + fmtMesGG(row.mesInicioProrrateo) : "") : "—",
+    exportValue: (v, row) => Number(v) > 1 ? Number(v) + " meses" + (row.mesInicioProrrateo ? " desde " + fmtMesGG(row.mesInicioProrrateo) : "") : ""
   }, {
     key: "patente",
     label: "Patente",
@@ -11169,6 +11174,7 @@ function Module7({
   }];
   if (view === "form") return /*#__PURE__*/React.createElement(GastoGeneralForm, {
     soportaReparto: soportaReparto,
+    soportaInicioProrrateo: soportaInicioProrrateo,
     dropdowns: dropdowns,
     vehiculos: vehiculos,
     onSave: handleSave,
@@ -11241,6 +11247,9 @@ function errorRepartoGG(items, nombre) {
   }
   return Math.abs(suma - 100) > 0.01 ? "Los % suman " + fmtPctGG(Math.round(suma * 100) / 100) + ", tienen que sumar 100%" : "";
 }
+// "2026-03" -> "mar 2026" (mes de inicio del prorrateo)
+const MESES_GG = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const fmtMesGG = ym => { const m = /^(\d{4})-(\d{2})/.exec(String(ym || "")); return m ? MESES_GG[Number(m[2]) - 1] + " " + m[1] : String(ym || ""); };
 const listaRepartoGG = items => items.length > 1 ? items.map(x => [x.v, Math.round(Number(String(x.pct).replace(",", ".")) * 100) / 100]) : null;
 
 function GastoGeneralForm({
@@ -11248,7 +11257,8 @@ function GastoGeneralForm({
   vehiculos,
   onSave,
   onBack,
-  soportaReparto
+  soportaReparto,
+  soportaInicioProrrateo
 }) {
   const [fechaGasto, setFechaGasto] = useState(() => toInputDate(new Date())); // hoy por defecto, editable
   const [tipoGasto, setTipoGasto] = useState("");
@@ -11260,6 +11270,10 @@ function GastoGeneralForm({
   const [responsablePago, setResponsablePago] = useState("");
   // En cuántos meses se reparte el costo en Tableros (neumáticos: 24). 1 = todo en el mes.
   const [mesesProrrateo, setMesesProrrateo] = useState("1");
+  // Mes desde el que arrancan las cuotas ("AAAA-MM"). Vacío = el mes de la fecha del gasto.
+  const [mesInicio, setMesInicio] = useState("");
+  const mesInicioEfectivo = mesInicio || String(fechaGasto || "").slice(0, 7);
+  const prorratea = Number(mesesProrrateo) > 1;
   // ID del gasto fijado al abrir el formulario: un reintento no lo duplica
   const [gastoId] = useState(() => "GG-" + Date.now());
   const [errors, setErrors] = useState({});
@@ -11273,6 +11287,7 @@ function GastoGeneralForm({
     if (!responsablePago) e.responsablePago = "Requerido";
     const mp = Number(mesesProrrateo);
     if (!Number.isInteger(mp) || mp < 1 || mp > 120) e.mesesProrrateo = "Entre 1 y 120";
+    if (prorratea && soportaInicioProrrateo && !/^\d{4}-(0[1-9]|1[0-2])$/.test(mesInicioEfectivo)) e.mesInicio = "Elegí el mes";
     const ep = errorRepartoGG(patentes, "la patente"), ec = errorRepartoGG(choferes, "el chofer");
     if (ep) e.patente = ep;
     if (ec) e.chofer = ec;
@@ -11297,7 +11312,9 @@ function GastoGeneralForm({
         ? JSON.stringify({ ...(listaRepartoGG(patentes) ? { patente: listaRepartoGG(patentes) } : {}), ...(listaRepartoGG(choferes) ? { chofer: listaRepartoGG(choferes) } : {}) })
         : "",
       responsablePago,
-      mesesProrrateo: Number(mesesProrrateo)
+      mesesProrrateo: Number(mesesProrrateo),
+      // Solo si prorratea: desde qué mes se imputan las cuotas en Tableros
+      mesInicioProrrateo: prorratea && soportaInicioProrrateo ? mesInicioEfectivo : ""
     });
     setSaving(false);
   }
@@ -11383,7 +11400,25 @@ function GastoGeneralForm({
     onChange: e => setMesesProrrateo(e.target.value)
   }), /*#__PURE__*/React.createElement("div", {
     className: "form-hint"
-  }, "1 = todo en el mes. Ej.: neumáticos 24."))), /*#__PURE__*/React.createElement("div", {
+  }, "1 = todo en el mes. Ej.: neumáticos 24.")), prorratea && /*#__PURE__*/React.createElement("div", {
+    className: "form-group",
+    style: {
+      maxWidth: 200
+    }
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "form-label"
+  }, "Desde el mes ", errors.mesInicio && /*#__PURE__*/React.createElement("span", {
+    className: "form-error"
+  }, errors.mesInicio)), /*#__PURE__*/React.createElement("input", {
+    className: "form-input",
+    type: "month",
+    value: mesInicioEfectivo,
+    disabled: !soportaInicioProrrateo,
+    title: soportaInicioProrrateo ? "" : "Disponible cuando se publique la nueva versión del servidor",
+    onChange: e => setMesInicio(e.target.value)
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "form-hint"
+  }, soportaInicioProrrateo ? "Primera cuota: " + fmtMesGG(mesInicioEfectivo) + (mesInicio ? "" : " (mes del gasto)") : "Por ahora arranca en el mes del gasto."))), /*#__PURE__*/React.createElement("div", {
     className: "form-row"
   }, /*#__PURE__*/React.createElement("div", {
     className: "form-group"
