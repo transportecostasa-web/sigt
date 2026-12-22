@@ -179,7 +179,11 @@ tr:hover td{background:var(--bg3);}
 .hoja-a4 .anulada{border:2px dashed #111;padding:6px;text-align:center;font-weight:bold;font-size:13px;margin-bottom:8px;}
 .hoja-a4 .firmas div{flex:1;border-top:1px solid #111;padding-top:3px;text-align:center;}
 /* Rendicion: forma de planilla */
-.hoja-a4 .rd{-webkit-print-color-adjust:exact;print-color-adjust:exact;font-size:10.5px;}
+/* Siempre una hoja A4: la hoja ocupa el alto de la pagina y las firmas van al pie, con lugar para firmar */
+.hoja-a4 .rd{-webkit-print-color-adjust:exact;print-color-adjust:exact;font-size:10.5px;display:flex;flex-direction:column;min-height:269mm;}
+.hoja-a4 .rd .firmas{margin-top:auto;padding-top:30mm;gap:60px;font-size:10.5px;}
+.hoja-a4 .rd .firmas div{border-top:1.5px solid #111;padding-top:4px;}
+@media print{.hoja-a4 .rd{min-height:266mm;}}
 .hoja-a4 .rd-cab{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;border:2px solid #111;padding:8px 10px;margin-bottom:8px;}
 .hoja-a4 .rd-emp{font-size:17px;font-weight:800;letter-spacing:.04em;background:#e3e6e8;padding:3px 8px;display:inline-block;}
 .hoja-a4 .rd-doc{font-size:12px;font-weight:600;margin:5px 0 2px;text-transform:uppercase;letter-spacing:.06em;}
@@ -806,7 +810,7 @@ function htmlResumenRendicion(c) {
   const tramos = (c.tramos || []).map(x => fila([
     tdnw(x.segId || x.tripId || ""), td((x.desde || "?") + " → " + (x.hasta || "?")), td(x.carga || ""),
     tdnw(fmtDate(x.fechaInicio)), tdnw(fmtDate(x.fechaLlegadaReal || x.fechaLlegadaPrevista)),
-    td(x.kmReales ? km(x.kmReales) : x.kmPrevistos ? km(x.kmPrevistos) : "—", true),
+    td(x.kmReales ? km(x.kmReales) : "—", true),
     td(x.monto ? fmtNum(x.monto) + " " + (x.moneda || "") : "—", true)
   ])).join("");
   const fletes = '<table class="rd-t t-tramos"><colgroup><col style="width:13%"><col style="width:30%"><col style="width:15%">' +
@@ -843,9 +847,8 @@ function htmlResumenRendicion(c) {
 
   // Km y consumo | Liquidacion
   const kmCaja = caja("Kilómetros y consumo",
-    dato("Km previstos", km(t.totalKmPrev)) + dato("Km recorridos", km(t.totalKmReales)) +
+    dato("Km recorridos", km(t.totalKmReales)) +
     (c.odometro && c.odometro.inicial ? dato("Odómetro", km(c.odometro.inicial) + " → " + km(c.odometro.final)) : "") +
-    (t.desvioPorc === "" || t.desvioPorc == null ? "" : dato("Desvío", (t.gapKm > 0 ? "+" : "") + km(t.gapKm) + " km (" + t.desvioPorc + "%)")) +
     ((t.totalLitros || !t.totalM3) ? dato("Litros gasoil", fmtNum(t.totalLitros)) : "") + (t.totalM3 ? dato("GNC m³", fmtNum(t.totalM3)) : "") +
     dato("Promedio consumo", [(t.consumo && t.consumo !== "—") || !t.consumoGNC ? String(t.consumo || "—").replace(".", ",") + " L/100km" : "", t.consumoGNC ? String(t.consumoGNC).replace(".", ",") + " m³/100km" : ""].filter(Boolean).join(" · ")));
   const liqCaja = caja("Liquidación",
