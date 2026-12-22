@@ -178,6 +178,31 @@ tr:hover td{background:var(--bg3);}
 .hoja-a4 .t-liq{table-layout:fixed;}
 .hoja-a4 .anulada{border:2px dashed #111;padding:6px;text-align:center;font-weight:bold;font-size:13px;margin-bottom:8px;}
 .hoja-a4 .firmas div{flex:1;border-top:1px solid #111;padding-top:3px;text-align:center;}
+/* Rendicion: forma de planilla */
+.hoja-a4 .rd{-webkit-print-color-adjust:exact;print-color-adjust:exact;font-size:10.5px;}
+.hoja-a4 .rd-cab{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;border:2px solid #111;padding:8px 10px;margin-bottom:8px;}
+.hoja-a4 .rd-emp{font-size:17px;font-weight:800;letter-spacing:.04em;background:#e3e6e8;padding:3px 8px;display:inline-block;}
+.hoja-a4 .rd-doc{font-size:12px;font-weight:600;margin:5px 0 2px;text-transform:uppercase;letter-spacing:.06em;}
+.hoja-a4 .rd-tc{font-size:9.5px;color:#444;}
+.hoja-a4 .rd-ficha{min-width:72mm;}
+.hoja-a4 .rd-ficha .rd-v{font-weight:700;}
+.hoja-a4 .rd-sec{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;margin:9px 0 4px;}
+.hoja-a4 .rd-t{margin-bottom:2px;}
+.hoja-a4 .rd-t tr.tot td{font-weight:700;background:#e3e6e8;}
+.hoja-a4 .rd-fila2,.hoja-a4 .rd-fila3{display:grid;gap:8px;}
+.hoja-a4 .rd-fila2{grid-template-columns:1fr 1fr;}.hoja-a4 .rd-fila3{grid-template-columns:1fr 1fr 1fr;}
+.hoja-a4 .rd-mt{margin-top:10px;}
+.hoja-a4 .rd-caja{border:1.5px solid #111;padding:5px 8px 6px;page-break-inside:avoid;}
+.hoja-a4 .rd-tit{font-weight:700;text-transform:uppercase;font-size:9.5px;letter-spacing:.05em;text-align:center;border-bottom:1px solid #9aa0a6;padding-bottom:3px;margin-bottom:4px;}
+.hoja-a4 .rd-dato{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:1.5px 0;}
+.hoja-a4 .rd-l{font-size:9.5px;text-transform:uppercase;color:#333;}
+.hoja-a4 .rd-v{background:#e3e6e8;padding:1px 6px;min-width:30mm;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.hoja-a4 .rd-total{border-top:1px solid #111;margin-top:3px;padding-top:3px;font-weight:700;}
+.hoja-a4 .rd-total .rd-l{font-weight:700;color:#111;}
+.hoja-a4 .rd-vacio{color:#777;text-align:center;padding:2px 0;}
+.hoja-a4 .rd-nota{font-size:9.5px;color:#444;margin-top:3px;}
+.hoja-a4 .rd-saldo{display:flex;justify-content:space-between;border:2px solid #111;margin-top:6px;padding:5px 8px;font-size:13px;font-weight:800;}
+.hoja-a4 .rd-pie{font-size:9.5px;color:#444;margin-top:8px;text-align:right;}
 .field-readonly{background:var(--bg4);border:1px solid var(--border);border-radius:var(--radius);padding:9px 12px;font-size:13px;color:var(--text2);font-family:var(--mono);}
 .status-standby{background:rgba(92,98,112,.3);color:var(--text2);}
 .status-en-curso{background:rgba(245,166,35,.15);color:var(--warning);}
@@ -740,81 +765,113 @@ function escHtml(v) {
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+// Nombre del PDF de una rendicion: chofer, tractor y periodo, para que en la
+// carpeta se encuentre sin abrirlo. Ej: "Rendicion JUAN MANUEL MYV749 26-10-2026 al 02-11-2026"
+function nombrePdfRendicion(c) {
+  const unicos = k => [...new Set((c.tramos || []).map(x => String(x[k] || "").trim().toUpperCase()).filter(Boolean))].join("-");
+  const f = d => d ? fmtDate(d).replace(/\//g, "-") : "";
+  const desde = f(c.periodo && c.periodo.desde), hasta = f(c.periodo && c.periodo.hasta);
+  return ["Rendicion", c.driver, unicos("tractor"), desde && hasta ? desde + " al " + hasta : desde || hasta, c.id]
+    .filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+}
+
+// Hoja de rendicion con forma de planilla: cabecera con los datos del viaje,
+// fletes, plata entregada por moneda, gastos de cada pais lado a lado,
+// km/consumo y liquidacion, y el detalle de combustible.
 function htmlResumenRendicion(c) {
   const t = c.totales || {};
+  const e = escHtml;
   const fila = cels => "<tr>" + cels.join("") + "</tr>";
-  const td = (v, num) => '<td' + (num ? ' class="num"' : '') + '>' + escHtml(v) + '</td>';
-  const tdnw = v => '<td class="nw">' + escHtml(v) + '</td>';  // fechas e IDs: siempre en una linea
-  const th = (v, num) => '<th' + (num ? ' class="num"' : '') + '>' + escHtml(v) + '</th>';
-  const money = (v, div) => fmtNum(v) + (div ? " " + div : "");
-  const km = v => Number(v || 0).toLocaleString("es-AR", { maximumFractionDigits: 0 }); // los km van sin decimales
+  const td = (v, num) => '<td' + (num ? ' class="num"' : '') + '>' + e(v) + '</td>';
+  const tdnw = v => '<td class="nw">' + e(v) + '</td>';
+  const th = (v, num) => '<th' + (num ? ' class="num"' : '') + '>' + e(v) + '</th>';
+  const km = v => Number(v || 0).toLocaleString("es-AR", { maximumFractionDigits: 0 });
+  const hayN = v => Number(v) !== 0 && !isNaN(Number(v)) && v !== "" && v != null;
+  const unicos = k => [...new Set((c.tramos || []).map(x => String(x[k] || "").trim().toUpperCase()).filter(Boolean))].join(" / ") || "—";
+  // Par etiqueta / valor, el valor sobre fondo gris como en la planilla
+  const dato = (l, v, cls) => '<div class="rd-dato' + (cls ? " " + cls : "") + '"><span class="rd-l">' + e(l) + '</span><span class="rd-v">' + e(v) + '</span></div>';
+  const caja = (titulo, cuerpo, cls) => '<div class="rd-caja' + (cls ? " " + cls : "") + '"><div class="rd-tit">' + e(titulo) + '</div>' + cuerpo + '</div>';
 
+  const cab = '<div class="rd-cab">' +
+    '<div><div class="rd-emp">TRANSPORTE JAVIER COSTA</div><div class="rd-doc">Rendición de viaje</div>' +
+    '<div class="rd-tc">TC USD/ARS ' + e(fmtNum(c.tcUsado && c.tcUsado.USD)) + (c.tcManual && c.tcManual.USD ? " (pactado)" : "") +
+    ' · CLP/ARS ' + e(fmtNum(c.tcUsado && c.tcUsado.CLP)) + (c.tcManual && c.tcManual.CLP ? " (pactado)" : "") + '</div></div>' +
+    '<div class="rd-ficha">' +
+      dato("Período", fmtDate(c.periodo && c.periodo.desde) + " al " + fmtDate(c.periodo && c.periodo.hasta)) +
+      dato("Chofer", c.driver || "—") + dato("Tractor", unicos("tractor")) + dato("Semi", unicos("semi")) +
+      dato("Rendición", c.id || "—") +
+    '</div></div>';
+
+  // Fletes: un renglon por tramo
   const tramos = (c.tramos || []).map(x => fila([
-    tdnw(x.tripId), tdnw(x.segId), td((x.desde || "?") + " → " + (x.hasta || "?")),
-    tdnw(fmtDate(x.fechaInicio)), tdnw(fmtDate(x.fechaLlegadaPrevista)), tdnw(fmtDate(x.fechaLlegadaReal)),
-    td(x.kmPrevistos ? km(x.kmPrevistos) : "—", true), td(x.kmReales ? km(x.kmReales) : "—", true),
-    td(x.monto ? money(x.monto, x.moneda) : "—", true)
+    tdnw(x.segId || x.tripId || ""), td((x.desde || "?") + " → " + (x.hasta || "?")), td(x.carga || ""),
+    tdnw(fmtDate(x.fechaInicio)), tdnw(fmtDate(x.fechaLlegadaReal || x.fechaLlegadaPrevista)),
+    td(x.kmReales ? km(x.kmReales) : x.kmPrevistos ? km(x.kmPrevistos) : "—", true),
+    td(x.monto ? fmtNum(x.monto) + " " + (x.moneda || "") : "—", true)
   ])).join("");
+  const fletes = '<table class="rd-t t-tramos"><colgroup><col style="width:13%"><col style="width:30%"><col style="width:15%">' +
+    '<col style="width:10%"><col style="width:10%"><col style="width:8%"><col style="width:14%"></colgroup><thead>' +
+    fila([th("Tramo"), th("Recorrido"), th("Carga"), th("Inicio"), th("Llegada"), th("Km", true), th("Flete", true)]) + '</thead><tbody>' +
+    (tramos || fila(['<td colspan="7">Sin tramos</td>'])) +
+    '<tr class="tot"><td colspan="6" class="num">TOTAL FLETE (ARS)</td>' + td(fmtNum(t.totalSegARS), true) + '</tr></tbody></table>';
 
-  const entregas = (c.entregas || []).map(e => fila([
-    tdnw(fmtDate(e.fecha)), td(e.responsable), td(e.moneda), td(fmtNum(e.monto), true), td(fmtNum(e.equivARS), true)
+  // Plata entregada al chofer, una caja por moneda
+  const ents = c.entregas || [];
+  const cajaEnt = cur => {
+    const l = ents.filter(x => (x.moneda || "ARS") === cur);
+    const tot = l.reduce((a, x) => a + moneyNum(x.monto), 0);
+    const cuerpo = (l.length ? l.map(x => dato(fmtDate(x.fecha) + " · " + (x.responsable || "—"), fmtNum(x.monto))).join("") : '<div class="rd-vacio">—</div>') +
+      dato("Total " + cur, fmtNum(tot), "rd-total") +
+      (cur !== "ARS" && tot ? '<div class="rd-nota">Equiv. ' + e(fmtNum(l.reduce((a, x) => a + Number(x.equivARS || 0), 0))) + ' ARS</div>' : '');
+    return caja(cur === "ARS" ? "Pesos argentinos a chofer" : cur === "CLP" ? "Pesos chilenos a chofer" : "Dólares a chofer", cuerpo);
+  };
+  const devol = CURRENCIES.filter(cur => Number((c.devolucion || {})[cur]) > 0).map(cur => fmtNum((c.devolucion || {})[cur]) + " " + cur).join(" · ");
+  const entregas = '<div class="rd-fila3">' + ["ARS", "CLP", "USD"].map(cajaEnt).join("") + '</div>' +
+    (devol ? '<div class="rd-nota">Devoluciones del chofer: ' + e(devol) + '</div>' : '');
+
+  // Gastos por pais (ARS = Argentina, CLP = Chile; USD aparte si hay)
+  const gs = (c.gastos || []);
+  const cajaGas = (cur, titulo) => {
+    const l = gs.filter(g => hayN(g[cur]));
+    const tot = l.reduce((a, g) => a + Number(g[cur] || 0), 0);
+    return caja(titulo, (l.length ? l.map(g => dato(g.cat, fmtNum(g[cur]))).join("") : '<div class="rd-vacio">Sin gastos</div>') + dato("Total gastos", fmtNum(tot) + " " + cur, "rd-total"));
+  };
+  const hayUSD = gs.some(g => hayN(g.USD));
+  const gastos = '<div class="' + (hayUSD ? "rd-fila3" : "rd-fila2") + '">' + cajaGas("ARS", "Gastos argentinos") + cajaGas("CLP", "Gastos chilenos") +
+    (hayUSD ? cajaGas("USD", "Gastos en dólares") : "") + '</div>' +
+    '<div class="rd-nota">Total gastos rendidos en ARS: ' + e(fmtNum(t.expTotalARS)) + '</div>';
+
+  // Km y consumo | Liquidacion
+  const kmCaja = caja("Kilómetros y consumo",
+    dato("Km previstos", km(t.totalKmPrev)) + dato("Km recorridos", km(t.totalKmReales)) +
+    (c.odometro && c.odometro.inicial ? dato("Odómetro", km(c.odometro.inicial) + " → " + km(c.odometro.final)) : "") +
+    (t.desvioPorc === "" || t.desvioPorc == null ? "" : dato("Desvío", (t.gapKm > 0 ? "+" : "") + km(t.gapKm) + " km (" + t.desvioPorc + "%)")) +
+    ((t.totalLitros || !t.totalM3) ? dato("Litros gasoil", fmtNum(t.totalLitros)) : "") + (t.totalM3 ? dato("GNC m³", fmtNum(t.totalM3)) : "") +
+    dato("Promedio consumo", [(t.consumo && t.consumo !== "—") || !t.consumoGNC ? String(t.consumo || "—").replace(".", ",") + " L/100km" : "", t.consumoGNC ? String(t.consumoGNC).replace(".", ",") + " m³/100km" : ""].filter(Boolean).join(" · ")));
+  const liqCaja = caja("Liquidación",
+    dato("Total flete (ARS)", fmtNum(t.totalSegARS)) + dato("Porcentaje chofer (13%)", fmtNum(t.porcChofer)) +
+    dato("Entregado neto (ARS)", fmtNum(t.entTotalARS)) + dato("Gastos rendidos (ARS)", fmtNum(t.expTotalARS)) +
+    dato("Anticipo de sueldo (entregado − gastos)", fmtNum(t.anticipoSueldo)) +
+    '<div class="rd-saldo"><span>SALDO FINAL CHOFER</span><span>$ ' + e(fmtNum(t.saldoChofer)) + '</span></div>', "rd-liq");
+
+  // Combustible (cierres nuevos: estacion/importe; viejos: proveedor/total)
+  const comb = (c.combustible || []).filter(f => f.fecha || f.litros || f.importe || f.total).map(f => fila([
+    tdnw(fmtDate(f.fecha)), td(f.estacion || f.proveedor || ""), td([f.lugar, f.pais].filter(Boolean).join(", ")),
+    td(f.litros ? fmtNum(f.litros) + (String(f.tipo || "").toUpperCase() === "GNC" ? " m³" : "") : "", true),
+    td((f.importe || f.total) ? fmtNum(f.importe || f.total) + (f.moneda ? " " + f.moneda : "") : "", true)
   ])).join("");
+  const combustible = comb ? '<div class="rd-sec">Combustible</div><table class="rd-t"><thead>' +
+    fila([th("Fecha"), th("Proveedor"), th("Lugar"), th("Litros", true), th("Importe", true)]) + '</thead><tbody>' + comb +
+    '<tr class="tot"><td colspan="3" class="num">TOTAL</td>' + td(fmtNum(t.totalLitros), true) + td("", true) + '</tr></tbody></table>' : '';
 
-  const gastos = (c.gastos || []).filter(g => g.ARS || g.CLP || g.USD).map(g => fila([
-    td(g.cat), td(g.ARS ? fmtNum(g.ARS) : "", true), td(g.CLP ? fmtNum(g.CLP) : "", true), td(g.USD ? fmtNum(g.USD) : "", true)
-  ])).join("");
-
-  const combustible = (c.combustible || []).filter(f => f.fecha || f.litros || f.total).map(f => fila([
-    tdnw(fmtDate(f.fecha)), td(f.proveedor), td(f.litros ? fmtNum(f.litros) : "", true), td(f.total ? fmtNum(f.total) : "", true)
-  ])).join("");
-
-  const devol = CURRENCIES.filter(cur => Number((c.devolucion || {})[cur]) > 0)
-    .map(cur => fmtNum((c.devolucion || {})[cur]) + " " + cur).join(" · ");
-
-  const tcTxt = [
-    "USD/ARS " + fmtNum(c.tcUsado && c.tcUsado.USD) + (c.tcManual && c.tcManual.USD ? " (pactado)" : ""),
-    "CLP/ARS " + fmtNum(c.tcUsado && c.tcUsado.CLP) + (c.tcManual && c.tcManual.CLP ? " (pactado)" : "")
-  ].join(" · ");
-
-  return '' +
-  '<div class="cab"><div><h1>Rendición de viaje — ' + escHtml(c.driver) + '</h1>' +
-  '<div class="sub">' + escHtml(c.id) + ' · Período ' + escHtml(fmtDate(c.periodo && c.periodo.desde)) + ' a ' + escHtml(fmtDate(c.periodo && c.periodo.hasta)) + '</div></div>' +
-  '<div class="sub" style="text-align:right">Cerrada el ' + escHtml(c.cerradaAt) + '<br>por ' + escHtml(c.cerradaPor) + '<br>TC: ' + escHtml(tcTxt) + '</div></div>' +
-
-  '<h2>Tramos</h2><table class="t-tramos">' +
-  '<colgroup><col style="width:11%"><col style="width:11%"><col style="width:25%">' +
-  '<col style="width:9%"><col style="width:9%"><col style="width:9%">' +
-  '<col style="width:7%"><col style="width:7%"><col style="width:12%"></colgroup><thead>' + fila([th("Viaje"), th("Tramo"), th("Recorrido"), th("Inicio"), th("Llegada"), th("C. descarga"), th("Km prev", true), th("Km real", true), th("Monto", true)]) + '</thead><tbody>' +
-  (tramos || fila([td("Sin tramos")])) + '</tbody></table>' +
-
-  '<h2>Dinero entregado al chofer</h2>' +
-  (entregas
-    ? '<table><thead>' + fila([th("Fecha"), th("Responsable"), th("Divisa"), th("Monto", true), th("Equiv. ARS", true)]) + '</thead><tbody>' + entregas +
-      fila([td(""), td(""), td("Total"), td("", true), td(fmtNum(t.entTotalARS) + " ARS", true)]) + '</tbody></table>'
-    : '<div class="sub">Sin entregas en el período.</div>') +
-  (devol ? '<div class="sub">Devoluciones: ' + escHtml(devol) + '</div>' : '') +
-
-  (gastos ? '<h2>Gastos</h2><table><thead>' + fila([th("Categoría"), th("ARS", true), th("CLP", true), th("USD", true)]) + '</thead><tbody>' + gastos +
-    fila([td("Total en ARS"), td(fmtNum(t.expTotalARS), true), td(""), td("")]) + '</tbody></table>' : '') +
-
-  (combustible ? '<h2>Combustible</h2><table><thead>' + fila([th("Fecha"), th("Proveedor"), th("Litros", true), th("Total factura", true)]) + '</thead><tbody>' + combustible + '</tbody></table>' +
-    '<div class="sub">' + [(t.totalLitros || !t.totalM3) ? 'Litros: ' + escHtml(fmtNum(t.totalLitros)) : '',
-      t.totalM3 ? 'GNC: ' + escHtml(fmtNum(t.totalM3)) + ' m³' : ''].filter(Boolean).join(' · ') +
-      (c.odometro && c.odometro.inicial ? ' · Odómetro: ' + escHtml(fmtNum(c.odometro.inicial)) + ' → ' + escHtml(fmtNum(c.odometro.final)) : '') +
-      ' · Km recorridos: ' + escHtml(fmtNum(t.totalKmReales)) +
-      (t.desvioPorc === "" || t.desvioPorc == null ? '' : ' · Desvío: ' + escHtml((t.gapKm > 0 ? '+' : '') + fmtNum(t.gapKm) + ' km (' + t.desvioPorc + '%)')) +
-      ' · Consumo: ' + [(t.consumo && t.consumo !== "—") || !t.consumoGNC ? escHtml(t.consumo) + ' L/100km' : '',
-        t.consumoGNC ? escHtml(t.consumoGNC) + ' m³/100km' : ''].filter(Boolean).join(' · ') + '</div>' : '') +
-
-  '<h2>Liquidación</h2><table><tbody>' +
-  fila([td("Total montos de tramo (ARS)"), td(fmtNum(t.totalSegARS), true)]) +
-  fila([td("Porcentaje chofer (13%)"), td(fmtNum(t.porcChofer), true)]) +
-  fila([td("Entregado neto (ARS)"), td(fmtNum(t.entTotalARS), true)]) +
-  fila([td("Gastos rendidos (ARS)"), td(fmtNum(t.expTotalARS), true)]) +
-  fila([td("Anticipo de sueldo (entregado − gastos)"), td(fmtNum(t.anticipoSueldo), true)]) +
-  '</tbody></table>' +
-  '<div class="saldo"><span>Saldo del chofer</span><span>' + escHtml(fmtNum(t.saldoChofer)) + ' ARS</span></div>' +
-  '<div class="firmas"><div>Firma del chofer</div><div>Firma responsable</div></div>';
+  return '<div class="rd">' + cab +
+    '<div class="rd-sec">Fletes</div>' + fletes +
+    '<div class="rd-sec">Dinero entregado al chofer</div>' + entregas +
+    '<div class="rd-sec">Gastos</div>' + gastos +
+    '<div class="rd-fila2 rd-mt">' + kmCaja + liqCaja + '</div>' +
+    combustible +
+    '<div class="rd-pie">Cerrada el ' + e(c.cerradaAt) + ' por ' + e(c.cerradaPor) + '</div>' +
+    '<div class="firmas"><div>Firma del chofer</div><div>Firma responsable</div></div></div>';
 }
 
 // Imprime el resumen sin abrir ventanas nuevas (un iframe oculto evita que el
@@ -7051,7 +7108,7 @@ function RendicionCerrada({ rend, onBack, canEdit, onReabrir, reabriendo }) {
     style: { display: "flex", gap: 8 }
   }, c && /*#__PURE__*/React.createElement("button", {
     className: "btn btn-primary btn-sm",
-    onClick: () => imprimirA4("Rendicion " + rend.driver + " " + rend.id, html)
+    onClick: () => imprimirA4(nombrePdfRendicion(c), html)
   }, "🖨 Imprimir resumen A4"), canEdit && /*#__PURE__*/React.createElement("button", {
     className: "btn btn-secondary btn-sm",
     onClick: () => {
@@ -7667,7 +7724,7 @@ Podés guardar en stand by y completarla después.`);
     setSaving(false);
     // Cerrada: se abre el resumen para imprimir y encarpetar
     if (cierre && (!respuesta || respuesta.ok !== false)) {
-      imprimirA4("Rendicion " + driver + " " + rendId, htmlResumenRendicion(cierre));
+      imprimirA4(nombrePdfRendicion(cierre), htmlResumenRendicion(cierre));
     }
   }
   return /*#__PURE__*/React.createElement("div", {
@@ -8401,7 +8458,7 @@ Podés guardar en stand by y completarla después.`);
     // Se cierra solo con los botones, para no perder la seleccion por un clic al lado.
     const filas = ordenarTramosPorFecha(disponiblesLibres);
     return h("div", { className: "modal-overlay" },
-      h("div", { className: "modal-box", style: { width: "min(900px, 94vw)", maxHeight: "85vh", display: "flex", flexDirection: "column" } },
+      h("div", { className: "modal-box", style: { width: "min(1400px, 96vw)", maxHeight: "85vh", display: "flex", flexDirection: "column" } },
         h("div", { className: "modal-header" }, "➕ Agregar tramos de ", driver),
         h("div", { className: "modal-body", style: { overflowY: "auto" } },
           filas.length === 0
@@ -8420,9 +8477,9 @@ Podés guardar en stand by y completarla después.`);
                   })),
                   h("td", { style: { fontFamily: "var(--mono)", fontSize: 11 } }, sg.segId),
                   h("td", { style: { fontFamily: "var(--mono)", fontSize: 11 } }, sg.tripId),
-                  h("td", { style: { fontSize: 12 } }, sg.desde),
-                  h("td", { style: { fontSize: 12 } }, sg.hasta),
-                  h("td", { style: { fontSize: 12 } }, sg.tripCarga || "—"),
+                  h("td", { style: { fontSize: 12, whiteSpace: "normal" } }, sg.desde),
+                  h("td", { style: { fontSize: 12, whiteSpace: "normal" } }, sg.hasta),
+                  h("td", { style: { fontSize: 12, whiteSpace: "normal" } }, sg.tripCarga || "—"),
                   h("td", { style: { whiteSpace: "nowrap" } }, fmtDate(sg.fechaInicio)),
                   h("td", null, h(StatusBadge, { status: sg.status }))))))),
         h("div", { className: "modal-footer" },
@@ -10893,7 +10950,7 @@ function Module6Choferes({
       className: "form-label"
     }, "Consumo"), /*#__PURE__*/React.createElement("div", {
       className: "field-readonly"
-    }, [t.consumo && t.consumo !== "—" ? t.consumo + " L/100km" : "", t.consumoGNC ? t.consumoGNC + " m³/100km" : ""].filter(Boolean).join(" · ") || "—")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    }, [t.consumo && t.consumo !== "—" ? t.consumo + " L/100km" : "", t.consumoGNC ? String(t.consumoGNC).replace(".", ",") + " m³/100km" : ""].filter(Boolean).join(" · ") || "—")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
       className: "form-label"
     }, "Plata entregada (anticipo)"), /*#__PURE__*/React.createElement("div", {
       className: "field-readonly"
