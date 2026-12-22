@@ -284,6 +284,8 @@ function tasaEn(serie, f) {
 // ═════════════════════════════════════════════════════════════════════════════
 function construirModelo(raw, fx) {
   const dd = raw.dropdowns || {};
+  // Tramos que en SIGT se dejaron sin rendicion: no son "sin rendir"
+  const sinRendIds = new Set((raw.tramosSinRendicion || []).map(x => String(x && x.segId || "")).filter(Boolean));
   const duenos = dd.CAMIONES_DUENO || {};
   // Propio solo si el tractor es de una empresa propia: un tramo sin tractor o con
   // un tractor sin dueño cargado no suma (no se puede asegurar que sea propio).
@@ -358,14 +360,14 @@ function construirModelo(raw, fx) {
         segId: s.segId, tripId: String(t.id), fecha: f, mes: mesDe(f), desde: corto(s.desde), hasta: corto(s.hasta),
         ruta: corto(s.desde) + " → " + corto(s.hasta), chofer: s.chofer || "—", tractor: s.tractor || "—", semi: s.semi || "—",
         carga: t.carga || "—", cliente: t.cliente || "—", km: km(s), status: t.status,
-        rendId: sr ? sr.rend.id : "", rendEstado: sr ? sr.rend.estado : "sin rendir",
+        rendId: sr ? sr.rend.id : "", rendEstado: sr ? sr.rend.estado : sinRendIds.has(String(s.segId)) ? "fuera de rendición" : "sin rendir",
         ingreso, fuente, extra: kmProp > 0 ? extraUSD * km(s) / kmProp : extraUSD / propios.length,
         chofer$: 0, choferEst: false, gastos: 0, comb: 0, litros: 0, m3: 0
       };
       const rate = sr && sr.rend.rate != null ? sr.rend.rate : null;
       row.chofer$ = (asign[i] != null ? asign[i] : ingreso) * (rate != null ? rate : ratePromedio);
       row.choferEst = rate == null;
-      if (!sr && f && f <= hoyISO()) calidad.tramosSinRendir.push(row);
+      if (!sr && !sinRendIds.has(String(s.segId)) && f && f <= hoyISO()) calidad.tramosSinRendir.push(row);
       tramos.push(row);
     });
   });
@@ -564,7 +566,7 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
     r.adm = sum(M.sueldosAdm.filter(x => x.mes === m), x => x.usd);
     r.sinAdm = !M.mesesAdm.has(m);
     // tramos propios del mes que todavía no suman (sin rendir o rendición sin cerrar)
-    r.delMes = M.tramos.filter(x => x.mes === m).length;
+    r.delMes = M.tramos.filter(x => x.mes === m && x.rendEstado !== "fuera de rendición").length; // los dejados sin rendición no faltan
     r.faltan = r.delMes - r.tramos;
     r.incompleto = r.delMes > 0 && r.faltan / r.delMes > 0.2;
     r.gg = sum(M.ggImp.filter(g => g.mes === m), g => g.usd);
@@ -1035,6 +1037,9 @@ function App() {
     (d.trips || []).forEach(t => (t.segments || []).forEach(s => { const f = iso(s.fechaInicio); if (f) anios.add(f.slice(0, 4)); }));
     setPaso("Bajando cotizaciones…");
     const f = await cargarCotizaciones([...anios].filter(a => a >= "2024").sort());
+    // Tramos dejados sin rendicion en SIGT (el servidor viejo no los tiene: se sigue sin ellos)
+    const sr = await gasCall("getTramosSinRendicion");
+    d.tramosSinRendicion = sr && sr.ok ? sr.data || [] : [];
     setFx(f); setRaw(d); setPaso("");
     if (!Uso.iniciado) {
       usoIniciar(ses.username);

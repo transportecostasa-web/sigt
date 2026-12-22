@@ -1299,6 +1299,7 @@ const _cache = {
   facturacion: null,
   rrhh: null,
   gastosGenerales: null,
+  tramosSinRendicion: null,
   fleterosLiq: null,
   sueldosAdmin: null
 };
@@ -2613,6 +2614,7 @@ function App() {
         if (b.facturacion)     _cache.facturacion = b.facturacion;
         if (b.rrhh)            _cache.rrhh = b.rrhh;
         if (b.gastosGenerales) _cache.gastosGenerales = b.gastosGenerales;
+        if (b.tramosSinRendicion) _cache.tramosSinRendicion = b.tramosSinRendicion;
         if (b.fleterosLiq)     _cache.fleterosLiq = b.fleterosLiq;
         r = { ok: true, data: b.dropdowns };
       } else {
@@ -6680,8 +6682,17 @@ function Module3({
   const [facturas, setFacturas] = useState([]); // el control de montos va contra la factura al cliente
   const [fleterosLiq, setFleterosLiq] = useState([]); // lo ya pagado a fleteros del mismo viaje
   const [combustible, setCombustible] = useState([]); // hoja COMBUSTIBLE, una fila por carga
+  // Tramos que se dejaron sin rendicion (ej. anteriores a la primera liquidacion
+  // de RRHH): ya no figuran como pendientes. Solo SOL los marca.
+  const [sinRendicion, setSinRendicion] = useState([]);
+  const [soportaSinRend, setSoportaSinRend] = useState(false); // el servidor viejo no tiene la accion
+  const [marcandoSinRend, setMarcandoSinRend] = useState(false);
+  const esSol = String(session && session.username || "").toUpperCase() === PERMISOS_ADMIN;
 
   useEffect(() => {
+    cachedGet("getTramosSinRendicion", "tramosSinRendicion").then(r => {
+      if (r && r.ok) { setSinRendicion(r.data || []); setSoportaSinRend(true); }
+    });
     // Usa caché para las colecciones — sin llamadas duplicadas al servidor
     Promise.all([cachedGet("getTrips", "trips"), cachedGet("getEntregas", "entregas"), cachedGet("getRendiciones", "rendiciones"), cachedGet("getRRHH", "rrhh"), cachedGet("getFacturacion", "facturacion"), cachedGet("getCombustible", "combustible"), cachedGet("getFleterosLiq", "fleterosLiq")]).then(([t, e, r, l, f, cb, fl]) => {
       if (t.ok) setTrips(t.data);
@@ -6740,8 +6751,10 @@ function Module3({
     rendiciones.forEach(r => {
       if (r.estado === "cerrada" || r.estado === "abierta") (r.segments || []).forEach(sg => s.add(sg.segId));
     });
+    // Los dejados sin rendicion tampoco son pendientes
+    (sinRendicion || []).forEach(x => x && x.segId && s.add(String(x.segId)));
     return s;
-  }, [rendiciones]);
+  }, [rendiciones, sinRendicion]);
 
   // Rendiciones abiertas (stand by) y cerradas (historial)
   const abiertas = useMemo(() => rendiciones.filter(r => r.estado === "abierta"), [rendiciones]);
@@ -6772,6 +6785,23 @@ function Module3({
   const selSegs = filtered.filter(s => selSegIds.includes(s.segId));
   function toggleSeg(segId) {
     setSelSegIds(p => p.includes(segId) ? p.filter(x => x !== segId) : [...p, segId]);
+  }
+  async function dejarSinRendicion() {
+    if (marcandoSinRend || !selSegs.length) return;
+    const motivo = prompt("Vas a dejar " + selSegs.length + " tramo(s) sin rendición: " + selSegs.map(s => s.segId).join(", ") +
+      ".\nNo van a figurar más como pendientes.\n\nMotivo (opcional):", "");
+    if (motivo === null) return; // cancelo
+    setMarcandoSinRend(true);
+    const r = await gasCall("saveTramosSinRendicion", {
+      motivo: motivo.trim(),
+      tramos: selSegs.map(s => ({ segId: s.segId, tripId: s.tripId, chofer: s.chofer }))
+    });
+    setMarcandoSinRend(false);
+    if (!r.ok) { notif.add(r.error || "No se pudieron marcar los tramos", "error"); return; }
+    const nuevos = selSegs.map(s => ({ segId: s.segId, tripId: s.tripId, chofer: s.chofer, motivo: motivo.trim() }));
+    setSinRendicion(p => { const l = [...p, ...nuevos]; _cache.tramosSinRendicion = l; return l; });
+    setSelSegIds([]);
+    notif.add(nuevos.length === 1 ? "Tramo dejado sin rendición" : nuevos.length + " tramos dejados sin rendición");
   }
   async function handleSave(data) {
     const r = await gasCall("saveRendicion", {
@@ -7093,14 +7123,19 @@ function Module3({
     }
   }, s.tripId), /*#__PURE__*/React.createElement("td", null, s.chofer), /*#__PURE__*/React.createElement("td", null, s.desde), /*#__PURE__*/React.createElement("td", null, s.hasta), /*#__PURE__*/React.createElement("td", null, s.tripCarga || "—"), /*#__PURE__*/React.createElement("td", null, fmtDate(s.fechaInicio)), /*#__PURE__*/React.createElement("td", null, /*#__PURE__*/React.createElement(StatusBadge, {
     status: s.status
-  })))))))), !histView && canEdit && selSegIds.length > 0 && /*#__PURE__*/React.createElement("div", {
+  })))))))), !histView && (canEdit || esSol) && selSegIds.length > 0 && /*#__PURE__*/React.createElement("div", {
     className: "liquidar-bar"
   }, /*#__PURE__*/React.createElement("span", {
     style: {
       color: "var(--text2)",
       fontSize: 13
     }
-  }, selSegIds.length, " tramo(s) seleccionado(s)"), /*#__PURE__*/React.createElement("button", {
+  }, selSegIds.length, " tramo(s) seleccionado(s)"), esSol && /*#__PURE__*/React.createElement("button", {
+    className: "btn btn-secondary",
+    onClick: dejarSinRendicion,
+    disabled: !soportaSinRend || marcandoSinRend,
+    title: soportaSinRend ? "No se rinden y dejan de figurar como pendientes (ej. anteriores a la primera liquidación de RRHH)" : "Disponible cuando se publique la nueva versión del servidor"
+  }, marcandoSinRend ? "Guardando..." : "🚫 Dejar sin rendición"), canEdit && /*#__PURE__*/React.createElement("button", {
     className: "btn btn-primary",
     onClick: () => setView("form")
   }, "💰 Liquidar")));
