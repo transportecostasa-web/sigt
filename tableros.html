@@ -432,7 +432,9 @@ function construirModelo(raw, fx) {
     return { id: g.id, fecha: f, mes: mesDe(f), tipo: String(g.tipoGasto || "").trim().toUpperCase() || "(sin tipo)", obs: g.observaciones || "",
       monto: moneyNum(g.monto), divisa: g.divisa || "ARS", usd: toUSD(g.monto, g.divisa || "ARS", f),
       patente: textoReparto(pats), chofer: textoReparto(chofs), pats, chofs, responsable: String(g.responsablePago || "").trim() || "—",
-      meses: Math.min(Math.max(Math.round(Number(g.mesesProrrateo) || 1), 1), 120) };
+      meses: Math.min(Math.max(Math.round(Number(g.mesesProrrateo) || 1), 1), 120),
+      // Mes de la primera cuota ("AAAA-MM"); sin dato, el mes de compra
+      mesInicio: /^\d{4}-\d{2}/.test(String(g.mesInicioProrrateo || "")) ? String(g.mesInicioProrrateo).slice(0, 7) : "" };
   });
   // "DIFERENCIA COMBUSTIBLE": ajuste mensual entre lo rendido y el resumen de la
   // cuenta corriente (negativo si en las rendiciones hay más). Es combustible, no
@@ -441,10 +443,10 @@ function construirModelo(raw, fx) {
   const difComb = ggTodos.filter(esDifComb);
   const gg = ggTodos.filter(g => !esDifComb(g));
   // Imputado al mes: un gasto con "mesesProrrateo" N se reparte en N cuotas
-  // iguales desde el mes de compra (en USD a la cotización del día de compra).
+  // iguales desde el mes de inicio elegido o, si no hay, el de compra (en USD a la cotización del día de compra).
   const sumarMeses = (mes, k) => { const [a, m] = mes.split("-").map(Number); const t = a * 12 + (m - 1) + k; return Math.floor(t / 12) + "-" + String(t % 12 + 1).padStart(2, "0"); };
   const ggImp = gg.flatMap(g => !g.mes || g.meses <= 1 ? [{ ...g, cuota: "" }] :
-    Array.from({ length: g.meses }, (_, k) => ({ ...g, mes: sumarMeses(g.mes, k), usd: g.usd / g.meses, cuota: (k + 1) + "/" + g.meses })));
+    Array.from({ length: g.meses }, (_, k) => ({ ...g, mes: sumarMeses(g.mesInicio || g.mes, k), usd: g.usd / g.meses, cuota: (k + 1) + "/" + g.meses })));
   const cargas = (raw.combustible || []).map(c => {
     const f = iso(c.fecha);
     const R = fuelRend[String(c.rendicionId)];
@@ -618,7 +620,7 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
           <li>Margen de viajes: ingreso − chofer − combustible − gastos de ruta − extra costos. Es lo que dejan los viajes antes de sueldos y gastos generales.</li>
           <li>Básicos: columna básico de RRHH, al mes de la liquidación. Meses sin liquidar no restan básicos.</li>
           <li>Sueldos administrativos: los de RRHH → Administrativos, al mes trabajado (no al de pago), convertidos con la cotización del día de pago. Los anulados no cuentan.</li>
-          <li>Gastos generales: todos los del módulo 7 por fecha del gasto. Los que tienen "prorratear en N meses" (ej. neumáticos) se reparten en N cuotas iguales desde el mes de compra.</li>
+          <li>Gastos generales: todos los del módulo 7 por fecha del gasto. Los que tienen "prorratear en N meses" (ej. neumáticos) se reparten en N cuotas iguales desde el mes de inicio elegido (si no se eligió, el mes de compra).</li>
           <li>ARS a USD con blue promedio; CLP a USD con dólar observado; de la fecha de cada monto.</li>
         </ul>
       </div>
