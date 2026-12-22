@@ -183,7 +183,6 @@ tr:hover td{background:var(--bg3);}
 .hoja-a4 .rd{-webkit-print-color-adjust:exact;print-color-adjust:exact;font-size:10.5px;display:flex;flex-direction:column;min-height:269mm;}
 .hoja-a4 .rd .firmas{margin-top:auto;padding-top:30mm;gap:60px;font-size:10.5px;}
 .hoja-a4 .rd .firmas div{border-top:1.5px solid #111;padding-top:4px;}
-@media print{.hoja-a4 .rd{min-height:266mm;}}
 .hoja-a4 .rd-cab{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;border:2px solid #111;padding:8px 10px;margin-bottom:8px;}
 .hoja-a4 .rd-emp{font-size:17px;font-weight:800;letter-spacing:.04em;background:#e3e6e8;padding:3px 8px;display:inline-block;}
 .hoja-a4 .rd-doc{font-size:12px;font-weight:600;margin:5px 0 2px;text-transform:uppercase;letter-spacing:.06em;}
@@ -770,13 +769,13 @@ function escHtml(v) {
 }
 
 // Nombre del PDF de una rendicion: chofer, tractor y periodo, para que en la
-// carpeta se encuentre sin abrirlo. Ej: "Rendicion JUAN MANUEL MYV749 26-10-2026 al 02-11-2026"
+// carpeta se encuentre sin abrirlo. Ej: "REND-0012 JUAN MANUEL 26-10-2026"
 function nombrePdfRendicion(c) {
-  const unicos = k => [...new Set((c.tramos || []).map(x => String(x[k] || "").trim().toUpperCase()).filter(Boolean))].join("-");
-  const f = d => d ? fmtDate(d).replace(/\//g, "-") : "";
-  const desde = f(c.periodo && c.periodo.desde), hasta = f(c.periodo && c.periodo.hasta);
-  return ["Rendicion", c.driver, unicos("tractor"), desde && hasta ? desde + " al " + hasta : desde || hasta, c.id]
-    .filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  // ID de la rendicion + chofer + fecha de inicio del viaje (el primer tramo; sin fechas, el inicio del periodo)
+  const fechas = (c.tramos || []).map(x => parseDate(x.fechaInicio)).filter(Boolean).sort((a, b) => a - b);
+  const ini = fechas.length ? fechas[0] : parseDate(c.periodo && c.periodo.desde);
+  return [c.id, c.driver, ini ? fmtDate(ini).replace(/\//g, "-") : ""]
+    .filter(Boolean).join(" ").replace(/\s+/g, " ").trim() || "Rendicion";
 }
 
 // Hoja de rendicion con forma de planilla: cabecera con los datos del viaje,
@@ -877,40 +876,56 @@ function htmlResumenRendicion(c) {
     '<div class="firmas"><div>Firma del chofer</div><div>Firma responsable</div></div></div>';
 }
 
-// Imprime el resumen sin abrir ventanas nuevas (un iframe oculto evita que el
-// bloqueador de pop-ups se lo coma).
-function imprimirA4(titulo, cuerpoHtml, cssExtra) {
-  // Chrome usa el <title> del documento principal como nombre sugerido del PDF,
-  // no el del iframe: se cambia mientras dura la impresion y se restaura al salir.
+// Imprime el resumen desde la ventana principal: se agrega la hoja al final de
+// la pagina, se oculta todo lo demas solo para la impresion y se pone el titulo
+// del documento, que Chrome y Edge usan como nombre sugerido del PDF (desde un
+// iframe oculto el nombre salia vacio).
+// opts.unaHoja: achica la hoja lo necesario para que entre en una sola carilla A4.
+function imprimirA4(titulo, cuerpoHtml, cssExtra, opts) {
+  opts = opts || {};
   const tituloPagina = document.title;
-  const nombre = String(titulo || "Documento").replace(/[\\/:*?"<>|]+/g, "-").trim();
+  const nombre = String(titulo || "Documento").replace(/[\\/:*?"<>|]+/g, "-").replace(/\s+/g, " ").trim();
+  const viejo = document.getElementById("impresion-a4");
+  if (viejo) viejo.remove();
+  const zona = document.createElement("div");
+  zona.id = "impresion-a4";
+  // Fuera de la vista en pantalla pero con el ancho util de la hoja, para poder medirla
+  zona.style.cssText = "position:absolute;left:-10000px;top:0;width:186mm;";
+  zona.innerHTML = '<div class="hoja-a4">' + cuerpoHtml + '</div>';
+  document.body.appendChild(zona);
+  const estilo = document.createElement("style");
+  estilo.textContent = '@page{size:A4;margin:12mm;} ' +
+    '@media print{body>*:not(#impresion-a4){display:none !important;} body{margin:0;background:#fff !important;} ' +
+    '#impresion-a4{position:static !important;left:auto !important;width:auto !important;} ' +
+    '.hoja-a4 table{page-break-inside:avoid;}} ' +
+    '#impresion-a4 .hoja-a4{width:auto;max-width:none;padding:0;box-shadow:none;border-radius:0;margin:0;} ' + (cssExtra || "");
+  document.head.appendChild(estilo);
+  if (opts.unaHoja) {
+    // Alto util de la carilla: 297mm - 2 x 12mm de margen (con 3mm de resguardo)
+    const mm = 96 / 25.4, util = 270 * mm;
+    const hoja = zona.querySelector(".hoja-a4"), cont = hoja.firstElementChild || hoja;
+    cont.style.minHeight = "0";
+    const alto = hoja.scrollHeight;
+    const z = alto > util ? Math.max(util / alto, 0.4) : 1;
+    if (z < 1) hoja.style.zoom = String(z);
+    // La hoja llena la carilla (firmas al pie) aunque este achicada
+    cont.style.minHeight = (266 / z) + "mm";
+  }
   document.title = nombre;
-  const marco = document.createElement("iframe");
-  marco.setAttribute("aria-hidden", "true");
-  marco.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
-  document.body.appendChild(marco);
-  const doc = marco.contentWindow.document;
-  const css = [...document.querySelectorAll("style")].map(e => e.textContent).join("\n");
-  doc.open();
-  doc.write('<!doctype html><html lang="es"><head><meta charset="utf-8"><title>' + escHtml(nombre) + '</title>' +
-    '<style>' + css + '</style>' +
-    '<style>@page{size:A4;margin:12mm;} body{margin:0;background:#fff;} ' +
-    '.hoja-a4{width:auto;padding:0;box-shadow:none;border-radius:0;} ' +
-    '.hoja-a4 table{page-break-inside:avoid;}' + (cssExtra || "") + '</style></head>' +
-    '<body><div class="hoja-a4">' + cuerpoHtml + '</div></body></html>');
-  doc.close();
   let limpio = false;
   const limpiar = () => {
     if (limpio) return;
     limpio = true;
     document.title = tituloPagina;
-    setTimeout(() => marco.remove(), 500);
+    window.removeEventListener("afterprint", limpiar);
+    zona.remove();
+    estilo.remove();
   };
-  marco.contentWindow.onafterprint = limpiar;
+  window.addEventListener("afterprint", limpiar);
   setTimeout(() => {
-    try { marco.contentWindow.focus(); marco.contentWindow.print(); } catch (e) { limpiar(); }
-    setTimeout(limpiar, 120000);
-  }, 250);
+    // Se limpia al terminar (evento afterprint); si no llega, la proxima impresion reemplaza la hoja
+    try { window.print(); } catch (e) { limpiar(); }
+  }, 50);
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -7111,7 +7126,7 @@ function RendicionCerrada({ rend, onBack, canEdit, onReabrir, reabriendo }) {
     style: { display: "flex", gap: 8 }
   }, c && /*#__PURE__*/React.createElement("button", {
     className: "btn btn-primary btn-sm",
-    onClick: () => imprimirA4(nombrePdfRendicion(c), html)
+    onClick: () => imprimirA4(nombrePdfRendicion(c), html, "", { unaHoja: true })
   }, "🖨 Imprimir resumen A4"), canEdit && /*#__PURE__*/React.createElement("button", {
     className: "btn btn-secondary btn-sm",
     onClick: () => {
@@ -7727,7 +7742,7 @@ Podés guardar en stand by y completarla después.`);
     setSaving(false);
     // Cerrada: se abre el resumen para imprimir y encarpetar
     if (cierre && (!respuesta || respuesta.ok !== false)) {
-      imprimirA4(nombrePdfRendicion(cierre), htmlResumenRendicion(cierre));
+      imprimirA4(nombrePdfRendicion(cierre), htmlResumenRendicion(cierre), "", { unaHoja: true });
     }
   }
   return /*#__PURE__*/React.createElement("div", {
