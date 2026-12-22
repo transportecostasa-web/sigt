@@ -11250,6 +11250,22 @@ function errorRepartoGG(items, nombre) {
 // "2026-03" -> "mar 2026" (mes de inicio del prorrateo)
 const MESES_GG = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 const fmtMesGG = ym => { const m = /^(\d{4})-(\d{2})/.exec(String(ym || "")); return m ? MESES_GG[Number(m[2]) - 1] + " " + m[1] : String(ym || ""); };
+// Mes y año con dos listas en español (el <input type="month"> sale en el idioma
+// del navegador). value/onChange en "AAAA-MM".
+const MESES_LARGOS_GG = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
+function MesAnioInput({ value, onChange, disabled }) {
+  const h = React.createElement;
+  const [a, m] = /^\d{4}-\d{2}$/.test(value || "") ? value.split("-") : [String(new Date().getFullYear()), String(new Date().getMonth() + 1).padStart(2, "0")];
+  const base = new Date().getFullYear();
+  const anios = [];
+  for (let y = Math.min(base - 3, Number(a)); y <= Math.max(base + 5, Number(a)); y++) anios.push(String(y));
+  const title = disabled ? "Disponible cuando se publique la nueva versión del servidor" : "";
+  return h("div", { style: { display: "flex", gap: 6 } },
+    h("select", { className: "form-select", value: m, disabled, title, "aria-label": "Mes", onChange: e => onChange(a + "-" + e.target.value), style: { flex: 2 } },
+      MESES_LARGOS_GG.map((n, i) => h("option", { key: i, value: String(i + 1).padStart(2, "0") }, n))),
+    h("select", { className: "form-select", value: a, disabled, title, "aria-label": "Año", onChange: e => onChange(e.target.value + "-" + m), style: { flex: 1, minWidth: 80 } },
+      anios.map(y => h("option", { key: y, value: y }, y))));
+}
 const listaRepartoGG = items => items.length > 1 ? items.map(x => [x.v, Math.round(Number(String(x.pct).replace(",", ".")) * 100) / 100]) : null;
 
 function GastoGeneralForm({
@@ -11403,19 +11419,16 @@ function GastoGeneralForm({
   }, "1 = todo en el mes. Ej.: neumáticos 24.")), prorratea && /*#__PURE__*/React.createElement("div", {
     className: "form-group",
     style: {
-      maxWidth: 200
+      maxWidth: 260
     }
   }, /*#__PURE__*/React.createElement("label", {
     className: "form-label"
   }, "Desde el mes ", errors.mesInicio && /*#__PURE__*/React.createElement("span", {
     className: "form-error"
-  }, errors.mesInicio)), /*#__PURE__*/React.createElement("input", {
-    className: "form-input",
-    type: "month",
+  }, errors.mesInicio)), /*#__PURE__*/React.createElement(MesAnioInput, {
     value: mesInicioEfectivo,
     disabled: !soportaInicioProrrateo,
-    title: soportaInicioProrrateo ? "" : "Disponible cuando se publique la nueva versión del servidor",
-    onChange: e => setMesInicio(e.target.value)
+    onChange: setMesInicio
   }), /*#__PURE__*/React.createElement("div", {
     className: "form-hint"
   }, soportaInicioProrrateo ? "Primera cuota: " + fmtMesGG(mesInicioEfectivo) + (mesInicio ? "" : " (mes del gasto)") : "Por ahora arranca en el mes del gasto."))), /*#__PURE__*/React.createElement("div", {
