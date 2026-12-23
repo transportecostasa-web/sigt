@@ -63,6 +63,7 @@ tfoot td{padding:7px 9px;font-weight:600;background:var(--bg3);position:sticky;b
 td.n,th.n{text-align:right;font-family:var(--mono)}
 .neg{color:var(--danger)}.pos{color:var(--success)}.dim{color:var(--text3)}
 .tag{display:inline-block;font-size:10.5px;padding:1px 6px;border-radius:9px;background:var(--bg4);color:var(--text2);margin-left:4px}
+.just{margin-top:10px;font-size:12px}.just summary{cursor:pointer;color:var(--text3)}.just table{width:100%;margin-top:6px}.just td{padding:4px 6px;border-top:1px solid var(--border);vertical-align:top}
 .tag.w{background:color-mix(in srgb,var(--warning) 22%,transparent);color:var(--warning)}
 .hb{display:grid;grid-template-columns:minmax(120px,240px) 1fr auto;gap:6px 10px;align-items:center;font-size:12px}
 .hb .lab{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text2)}
@@ -477,6 +478,7 @@ function Kpi({ l, v, s, cls }) { return html`<div class="kpi"><div class="l">${l
 
 function aCSV(nombre, cols, filas) {
   const esc = v => { const s = v == null ? "" : String(v); return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  cols = cols.filter(c => !c.sinCsv);
   const lineas = [cols.map(c => esc(c.t)).join(";")].concat(filas.map(f => cols.map(c => { const v = c.v ? c.v(f) : f[c.k]; return typeof v === "number" ? String(Math.round(v * 100) / 100).replace(".", ",") : esc(v); }).join(";")));
   const blob = new Blob(["﻿" + lineas.join("\n")], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = nombre + ".csv"; a.click();
@@ -552,7 +554,8 @@ function Columnas({ meses, series, fmt, linea }) {
 // ═════════════════════════════════════════════════════════════════════════════
 // TABLERO 1 — RESUMEN (rentabilidad general)
 // ═════════════════════════════════════════════════════════════════════════════
-function Resumen({ M, enRango, meses, inclAbiertas }) {
+function Resumen({ M, enRango, meses, inclAbiertas, JUS }) {
+  JUS = JUS || new Set();
   const tr = M.tramos.filter(x => enRango(x.mes) && (x.rendEstado === "cerrada" || (inclAbiertas && x.rendEstado === "abierta")));
   const filas = meses.map(m => {
     const t = tr.filter(x => x.mes === m);
@@ -575,9 +578,10 @@ function Resumen({ M, enRango, meses, inclAbiertas }) {
   });
   const T = {}; ["ingreso", "chofer", "comb", "gastos", "extra", "directos", "margen", "basicos", "adm", "gg", "resultado", "km", "tramos"].forEach(k => T[k] = sum(filas, f => f[k]));
   T.mes = "Total";
-  const sinRendir = M.calidad.tramosSinRendir.filter(x => enRango(x.mes)).length;
-  const mesesSinBasico = filas.filter(f => f.sinBasico && f.tramos).map(f => mesLabel(f.mes));
-  const mesesSinAdm = filas.filter(f => f.sinAdm && f.tramos).map(f => mesLabel(f.mes));
+  // Lo justificado en Calidad de datos no se avisa como faltante
+  const sinRendir = M.calidad.tramosSinRendir.filter(x => enRango(x.mes) && !JUS.has(CAL.tramo(x))).length;
+  const mesesSinBasico = filas.filter(f => f.sinBasico && f.tramos && !JUS.has(CAL.mesRRHH(f.mes))).map(f => mesLabel(f.mes));
+  const mesesSinAdm = filas.filter(f => f.sinAdm && f.tramos && !JUS.has(CAL.mesAdm(f.mes))).map(f => mesLabel(f.mes));
   const incompletos = filas.filter(f => f.incompleto);
   return html`<div>
     <h2>Rentabilidad general — operación propia</h2>
@@ -886,43 +890,89 @@ function Actividad({ M, raw, enRango }) {
 // ═════════════════════════════════════════════════════════════════════════════
 // CALIDAD DE DATOS
 // ═════════════════════════════════════════════════════════════════════════════
-function Calidad({ M, enRango, meses }) {
+// Claves de lo que se puede justificar (tipo|referencia). Una justificación
+// vigente saca el item de la lista de pendientes; queda archivada en la hoja
+// JUSTIFICACIONES_CALIDAD con el texto, quién y cuándo.
+const CAL = {
+  tramo: x => "tramoSinRendir|" + x.segId,
+  viaje: x => "viajeSinFactura|" + x.tripId,
+  mesRRHH: m => "mesSinRRHH|" + m,
+  mesAdm: m => "mesSinAdm|" + m,
+  gg: x => "ggSinPatente|" + x.id,
+  carga: x => "cargaSinPago|" + (x.id || [x.fecha, x.rendicionId, x.estacion].join("/")),
+  rendKm: x => "rendSinKm|" + x.id,
+  rendCargas: x => "rendSinCargas|" + x.id,
+  dup: ids => "duplicado|" + [...ids].map(String).sort().join("=")
+};
+const TIPOS_CAL = { tramoSinRendir: "Tramo sin rendición", viajeSinFactura: "Viaje sin factura", mesSinRRHH: "Mes sin liquidación de RRHH", mesSinAdm: "Mes sin sueldos administrativos",
+  ggSinPatente: "Gasto general sin patente", cargaSinPago: "Carga sin «pagado con»", rendSinKm: "Rendición sin km", rendSinCargas: "Rendición sin cargas", duplicado: "Viajes idénticos" };
+
+function Calidad({ M, enRango, meses, JUS, justif, soporta, onJustificar, onQuitar }) {
   const C = M.calidad;
+  const [verArchivo, setVerArchivo] = useState(false);
   const vsf = C.viajesSinFactura.filter(x => enRango(mesDe(x.fecha)));
   const tsr = C.tramosSinRendir.filter(x => enRango(x.mes));
   const mesesSinBasico = meses.filter(m => !M.mesesBasico.has(m) && M.tramos.some(x => x.mes === m));
   const mesesSinAdm = meses.filter(m => !M.mesesAdm.has(m) && M.tramos.some(x => x.mes === m));
-  const Bloque = ({ t, n, d, children }) => html`<div class="card"><h3>${t} <span class=${"tag" + (n ? " w" : "")}>${n}</span></h3>${d && html`<div class="nota" style=${{ marginTop: -4 }}>${d}</div>`}${n ? children : html`<div class="dim">Nada pendiente.</div>`}</div>`;
+  const ggsp = C.ggSinPatente.filter(g => enRango(g.mes));
+  const porClave = useMemo(() => { const m = {}; justif.forEach(j => { if (j.estado === "vigente") m[j.clave] = j; }); return m; }, [justif]);
+  // Separa pendientes y justificados de una lista
+  const partir = (lista, clave) => [lista.filter(x => !JUS.has(clave(x))), lista.filter(x => JUS.has(clave(x)))];
+  const botonJ = (clave, tipo, detalle) => html`<button class="btn" disabled=${!soporta} title=${soporta ? "No es un error: justificarlo y sacarlo de pendientes" : "Disponible cuando se publique la nueva versión del servidor"}
+    onClick=${e => { e.stopPropagation(); onJustificar(clave, tipo, detalle); }}>Justificar</button>`;
+  const colJ = (clave, tipo, detalle) => ({ k: "_j", t: "", sinCsv: 1, v: () => "", f: (v, x) => botonJ(clave(x), tipo, detalle(x)) });
+  // Lista plegable de lo justificado en el bloque
+  const Justificados = ({ claves }) => claves.length ? html`<details class="just"><summary>${claves.length} justificado${claves.length > 1 ? "s" : ""}</summary>
+    <table><tbody>${claves.map(k => { const j = porClave[k] || {}; return html`<tr key=${k}><td>${j.detalle || k.split("|")[1]}</td><td><i>${j.texto}</i></td><td class="dim">${j.createdBy} · ${j.createdAt}</td>
+      <td><button class="btn" onClick=${() => onQuitar(k)} title="Vuelve a figurar como pendiente">Quitar</button></td></tr>`; })}</tbody></table></details>` : null;
+  const Bloque = ({ t, n, d, just, children }) => html`<div class="card"><h3>${t} <span class=${"tag" + (n ? " w" : "")}>${n}</span></h3>${d && html`<div class="nota" style=${{ marginTop: -4 }}>${d}</div>`}${n ? children : html`<div class="dim">Nada pendiente.</div>`}<${Justificados} claves=${just || []} /></div>`;
+  const Meses = ({ lista, clave, tipo }) => html`<div>${lista.map(m => html`<span class="tag w" style=${{ display: "inline-flex", gap: 6, alignItems: "center", padding: "2px 4px 2px 8px", marginBottom: 4 }}>${mesLabel(m)} ${botonJ(clave(m), tipo, mesLabel(m))}</span>`)}</div>`;
+
+  const [tsrP, tsrJ] = partir(tsr, CAL.tramo);
+  const [vsfP, vsfJ] = partir(vsf, CAL.viaje);
+  const [mbP, mbJ] = partir(mesesSinBasico, CAL.mesRRHH);
+  const [maP, maJ] = partir(mesesSinAdm, CAL.mesAdm);
+  const [ggP, ggJ] = partir(ggsp, CAL.gg);
+  const [cpP, cpJ] = partir(C.cargasSinPago, CAL.carga);
+  const [rkP, rkJ] = partir(C.rendSinKm, CAL.rendKm);
+  const [rcP, rcJ] = partir(C.rendSinCargas, CAL.rendCargas);
+  const [duP, duJ] = partir(C.duplicados, CAL.dup);
   return html`<div>
     <h2>Calidad de datos</h2>
-    <div class="nota">Lo que falta o parece mal cargado y distorsiona los tableros. Se corrige en SIGT; acá solo se muestra.</div>
-    <${Bloque} t="Tramos propios sin rendición" n=${tsr.length} d="Ya empezaron pero no están en ninguna rendición: no suman ingreso ni costo en Resumen ni en Viajes.">
-      <${Tabla} alto="300px" csv="tramos_sin_rendir" filas=${tsr} cols=${[{ k: "fecha", t: "Fecha" }, { k: "tripId", t: "Viaje" }, { k: "ruta", t: "Tramo" }, { k: "chofer", t: "Chofer" }, { k: "tractor", t: "Tractor" }, { k: "ingreso", t: "Ingreso estimado", n: 1, f: usd }]} />
+    <div class="nota">Lo que falta o parece mal cargado y distorsiona los tableros. Se corrige en SIGT; si algo no es un error, se justifica acá y deja de figurar como pendiente (queda archivado con el motivo).</div>
+    <${Bloque} t="Tramos propios sin rendición" n=${tsrP.length} just=${tsrJ.map(CAL.tramo)} d="Ya empezaron pero no están en ninguna rendición: no suman ingreso ni costo en Resumen ni en Viajes.">
+      <${Tabla} alto="300px" csv="tramos_sin_rendir" filas=${tsrP} cols=${[{ k: "fecha", t: "Fecha" }, { k: "tripId", t: "Viaje" }, { k: "ruta", t: "Tramo" }, { k: "chofer", t: "Chofer" }, { k: "tractor", t: "Tractor" }, { k: "ingreso", t: "Ingreso estimado", n: 1, f: usd }, colJ(CAL.tramo, "tramoSinRendir", x => x.segId + " " + x.ruta + " (" + x.chofer + ")")]} />
     <//>
-    <${Bloque} t="Viajes propios sin factura al cliente" n=${vsf.length} d="Sin factura no hay ingreso: el viaje aparece con margen negativo.">
-      <${Tabla} alto="300px" csv="viajes_sin_factura" filas=${vsf} cols=${[{ k: "fecha", t: "Inicio" }, { k: "tripId", t: "Viaje" }, { k: "cliente", t: "Cliente" }, { k: "tramos", t: "Tramos", n: 1 }, { k: "status", t: "Estado" }]} />
+    <${Bloque} t="Viajes propios sin factura al cliente" n=${vsfP.length} just=${vsfJ.map(CAL.viaje)} d="Sin factura no hay ingreso: el viaje aparece con margen negativo.">
+      <${Tabla} alto="300px" csv="viajes_sin_factura" filas=${vsfP} cols=${[{ k: "fecha", t: "Inicio" }, { k: "tripId", t: "Viaje" }, { k: "cliente", t: "Cliente" }, { k: "tramos", t: "Tramos", n: 1 }, { k: "status", t: "Estado" }, colJ(CAL.viaje, "viajeSinFactura", x => x.tripId + " " + (x.cliente || ""))]} />
     <//>
-    <${Bloque} t="Meses con viajes y sin liquidación de RRHH" n=${mesesSinBasico.length} d="En esos meses el Resumen no resta los básicos de los choferes.">
-      <div>${mesesSinBasico.map(m => html`<span class="tag w">${mesLabel(m)}</span>`)}</div>
+    <${Bloque} t="Meses con viajes y sin liquidación de RRHH" n=${mbP.length} just=${mbJ.map(CAL.mesRRHH)} d="En esos meses el Resumen no resta los básicos de los choferes.">
+      <${Meses} lista=${mbP} clave=${CAL.mesRRHH} tipo="mesSinRRHH" />
     <//>
-    <${Bloque} t="Meses con viajes y sin sueldos administrativos" n=${mesesSinAdm.length} d="Se cargan en SIGT → RRHH → Administrativos.">
-      <div>${mesesSinAdm.map(m => html`<span class="tag w">${mesLabel(m)}</span>`)}</div>
+    <${Bloque} t="Meses con viajes y sin sueldos administrativos" n=${maP.length} just=${maJ.map(CAL.mesAdm)} d="Se cargan en SIGT → RRHH → Administrativos.">
+      <${Meses} lista=${maP} clave=${CAL.mesAdm} tipo="mesSinAdm" />
     <//>
-    <${Bloque} t="Gastos generales que parecen de un camión y no tienen patente" n=${C.ggSinPatente.filter(g => enRango(g.mes)).length} d="Detectados por palabras como gomería, cubierta, neumático, repuesto, aceite, filtro, taller, lona.">
-      <${Tabla} alto="300px" csv="gastos_sin_patente" filas=${C.ggSinPatente.filter(g => enRango(g.mes))} cols=${[{ k: "fecha", t: "Fecha" }, { k: "tipo", t: "Tipo" }, { k: "obs", t: "Observaciones" }, { k: "usd", t: "USD", n: 1, f: usd }, { k: "responsable", t: "Responsable" }, { k: "id", t: "ID" }]} />
+    <${Bloque} t="Gastos generales que parecen de un camión y no tienen patente" n=${ggP.length} just=${ggJ.map(CAL.gg)} d="Detectados por palabras como gomería, cubierta, neumático, repuesto, aceite, filtro, taller, lona.">
+      <${Tabla} alto="300px" csv="gastos_sin_patente" filas=${ggP} cols=${[{ k: "fecha", t: "Fecha" }, { k: "tipo", t: "Tipo" }, { k: "obs", t: "Observaciones" }, { k: "usd", t: "USD", n: 1, f: usd }, { k: "responsable", t: "Responsable" }, { k: "id", t: "ID" }, colJ(CAL.gg, "ggSinPatente", x => x.tipo + " " + x.fecha + " (" + x.id + ")")]} />
     <//>
-    <${Bloque} t="Cargas de combustible sin «pagado con»" n=${C.cargasSinPago.length}>
-      <${Tabla} alto="240px" filas=${C.cargasSinPago} cols=${[{ k: "fecha", t: "Fecha" }, { k: "rendicionId", t: "Rendición" }, { k: "chofer", t: "Chofer" }, { k: "estacion", t: "Estación" }, { k: "usd", t: "USD", n: 1, f: usd }, { k: "id", t: "ID" }]} />
+    <${Bloque} t="Cargas de combustible sin «pagado con»" n=${cpP.length} just=${cpJ.map(CAL.carga)}>
+      <${Tabla} alto="240px" filas=${cpP} cols=${[{ k: "fecha", t: "Fecha" }, { k: "rendicionId", t: "Rendición" }, { k: "chofer", t: "Chofer" }, { k: "estacion", t: "Estación" }, { k: "usd", t: "USD", n: 1, f: usd }, { k: "id", t: "ID" }, colJ(CAL.carga, "cargaSinPago", x => x.fecha + " " + x.estacion + " (" + x.chofer + ")")]} />
     <//>
-    <${Bloque} t="Rendiciones cerradas sin km recorridos" n=${C.rendSinKm.length} d="Sin odómetro ni km reales no se puede calcular el consumo.">
-      <${Tabla} alto="240px" filas=${C.rendSinKm} cols=${[{ k: "id", t: "Rendición" }, { k: "fecha", t: "Inicio" }, { k: "chofer", t: "Chofer" }, { k: "tractor", t: "Tractor" }]} />
+    <${Bloque} t="Rendiciones cerradas sin km recorridos" n=${rkP.length} just=${rkJ.map(CAL.rendKm)} d="Sin odómetro ni km reales no se puede calcular el consumo.">
+      <${Tabla} alto="240px" filas=${rkP} cols=${[{ k: "id", t: "Rendición" }, { k: "fecha", t: "Inicio" }, { k: "chofer", t: "Chofer" }, { k: "tractor", t: "Tractor" }, colJ(CAL.rendKm, "rendSinKm", x => x.id + " " + x.chofer)]} />
     <//>
-    <${Bloque} t="Rendiciones con GAS-OIL en gastos y sin cargas en COMBUSTIBLE" n=${C.rendSinCargas.length} d="Se toma el GAS-OIL de gastos como combustible, pero sin litros: no entran en el consumo.">
-      <${Tabla} alto="240px" filas=${C.rendSinCargas} cols=${[{ k: "id", t: "Rendición" }, { k: "fecha", t: "Inicio" }, { k: "chofer", t: "Chofer" }]} />
+    <${Bloque} t="Rendiciones con GAS-OIL en gastos y sin cargas en COMBUSTIBLE" n=${rcP.length} just=${rcJ.map(CAL.rendCargas)} d="Se toma el GAS-OIL de gastos como combustible, pero sin litros: no entran en el consumo.">
+      <${Tabla} alto="240px" filas=${rcP} cols=${[{ k: "id", t: "Rendición" }, { k: "fecha", t: "Inicio" }, { k: "chofer", t: "Chofer" }, colJ(CAL.rendCargas, "rendSinCargas", x => x.id + " " + x.chofer)]} />
     <//>
-    <${Bloque} t="Viajes idénticos (mismo cliente, carga, MIC, CRT y tramos)" n=${C.duplicados.length} d="Posibles duplicados: cuentan dos veces.">
-      <ul class="qlist">${C.duplicados.map(d => html`<li>${d.join("  =  ")}</li>`)}</ul>
+    <${Bloque} t="Viajes idénticos (mismo cliente, carga, MIC, CRT y tramos)" n=${duP.length} just=${duJ.map(CAL.dup)} d="Posibles duplicados: cuentan dos veces.">
+      <ul class="qlist">${duP.map(d => html`<li>${d.join("  =  ")} ${botonJ(CAL.dup(d), "duplicado", d.join(" = "))}</li>`)}</ul>
     <//>
+    <div class="card"><h3>Archivo de justificaciones <span class="tag">${justif.length}</span></h3>
+      <div class="nota" style=${{ marginTop: -4 }}>Todas las justificaciones, de cualquier período, con quién y cuándo. Las quitadas quedan como «anulada».</div>
+      ${!soporta ? html`<div class="dim">Disponible cuando se publique la nueva versión del servidor.</div>` : !justif.length ? html`<div class="dim">Todavía no hay justificaciones.</div>` :
+        !verArchivo ? html`<button class="btn" onClick=${() => setVerArchivo(true)}>Ver archivo</button>` :
+        html`<${Tabla} alto="340px" csv="justificaciones_calidad" filas=${justif} orden=${{ k: "createdAt", d: "desc" }} cols=${[{ k: "createdAt", t: "Fecha" }, { k: "tipo", t: "Tipo", f: v => TIPOS_CAL[v] || v }, { k: "detalle", t: "Qué" }, { k: "texto", t: "Justificación" }, { k: "createdBy", t: "Por" }, { k: "estado", t: "Estado", f: (v, j) => v === "anulada" ? "anulada (" + j.anuladaBy + " " + j.anuladaAt + ")" : "vigente" }]} />`}
+    </div>
   </div>`;
 }
 
@@ -1021,6 +1071,24 @@ function App() {
   const [tab, setTab] = useState(() => lsGet("tab_activa", "resumen"));
   const [desde, setDesde] = useState(""), [hasta, setHasta] = useState("");
   const [inclAbiertas, setInclAbiertas] = useState(false);
+  const [justif, setJustif] = useState([]), [soportaJust, setSoportaJust] = useState(false);
+  // Claves justificadas vigentes: no cuentan como pendientes en Calidad ni en los avisos
+  const JUS = useMemo(() => new Set(justif.filter(j => j.estado === "vigente").map(j => j.clave)), [justif]);
+  async function justificar(clave, tipo, detalle) {
+    const texto = prompt("Justificación (por qué no es un error):\n" + (TIPOS_CAL[tipo] || tipo) + ": " + detalle, "");
+    if (texto === null) return;
+    if (!texto.trim()) { alert("Escribí la justificación."); return; }
+    const r = await gasCall("saveJustificacionCalidad", { clave, tipo, detalle, texto: texto.trim() });
+    if (!r.ok) { alert(r.error || "No se pudo guardar"); return; }
+    usoEv("justifica", tipo);
+    setJustif(p => [...p, r.data]);
+  }
+  async function quitarJustif(clave) {
+    if (!confirm("¿Quitar la justificación? Vuelve a figurar como pendiente (queda en el archivo como anulada).")) return;
+    const r = await gasCall("anularJustificacionCalidad", { clave });
+    if (!r.ok) { alert(r.error || "No se pudo quitar"); return; }
+    setJustif(p => p.map(j => j.clave === clave && j.estado === "vigente" ? { ...j, estado: "anulada", anuladaAt: r.anuladaAt, anuladaBy: r.anuladaBy } : j));
+  }
   const [tema, setTema] = useState(() => lsGet("tab_tema", window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"));
   useEffect(() => { document.documentElement.setAttribute("data-theme", tema); lsSet("tab_tema", tema); }, [tema]);
   useEffect(() => { lsSet("tab_activa", tab); }, [tab]);
@@ -1040,6 +1108,9 @@ function App() {
     // Tramos dejados sin rendicion en SIGT (el servidor viejo no los tiene: se sigue sin ellos)
     const sr = await gasCall("getTramosSinRendicion");
     d.tramosSinRendicion = sr && sr.ok ? sr.data || [] : [];
+    // Justificaciones de calidad de datos (servidor viejo: no hay, y no se ofrece justificar)
+    const jc = await gasCall("getJustificacionesCalidad");
+    setJustif(jc && jc.ok ? jc.data || [] : []); setSoportaJust(!!(jc && jc.ok));
     setFx(f); setRaw(d); setPaso("");
     if (!Uso.iniciado) {
       usoIniciar(ses.username);
@@ -1073,7 +1144,7 @@ function App() {
   return html`<div>
     <div class="top">
       <div class="brand">SIGT <small>Tableros</small></div>
-      <div class="tabs">${TABS.concat(ses.username === "SOL" ? [["uso", "Uso de tableros"]] : []).map(([k, t]) => html`<button class=${"tab" + (tab === k ? " on" : "")} onClick=${() => irA(k)}>${t}${k === "cal" && (M.calidad.tramosSinRendir.length + M.calidad.viajesSinFactura.length) ? html`<span class="tag w">!</span>` : ""}</button>`)}</div>
+      <div class="tabs">${TABS.concat(ses.username === "SOL" ? [["uso", "Uso de tableros"]] : []).map(([k, t]) => html`<button class=${"tab" + (tab === k ? " on" : "")} onClick=${() => irA(k)}>${t}${k === "cal" && (M.calidad.tramosSinRendir.filter(x => !JUS.has(CAL.tramo(x))).length + M.calidad.viajesSinFactura.filter(x => !JUS.has(CAL.viaje(x))).length) ? html`<span class="tag w">!</span>` : ""}</button>`)}</div>
       <span class="sp"></span>
       <label class="ctl">Desde <select value=${desde} onChange=${e => { Uso.periodo = { desde: e.target.value, hasta }; usoEv("periodo", mesLabel(e.target.value) + " a " + mesLabel(hasta)); setDesde(e.target.value); }}>${todosMeses.map(m => html`<option value=${m}>${mesLabel(m)}</option>`)}</select></label>
       <label class="ctl">Hasta <select value=${hasta} onChange=${e => { Uso.periodo = { desde, hasta: e.target.value }; usoEv("periodo", mesLabel(desde) + " a " + mesLabel(e.target.value)); setHasta(e.target.value); }}>${todosMeses.map(m => html`<option value=${m}>${mesLabel(m)}</option>`)}</select></label>
@@ -1085,12 +1156,12 @@ function App() {
     <main>
       <div class="aviso">Solo operación propia (sin fleteros). Todo en USD. <b>No incluye</b> repuestos, recapados de cubiertas ni otros costos que no se hayan cargado en SIGT: la rentabilidad real es menor.
         ${(fx.errores.length || M.calidad.fallosFx.length) ? html` <b class="neg">Faltan cotizaciones (${fx.errores.concat(M.calidad.fallosFx).join(", ")}): esos montos se convirtieron con el tipo de cambio fijo de SIGT.</b>` : ""}</div>
-      ${tab === "resumen" && html`<${Resumen} M=${M} enRango=${enRango} meses=${meses} inclAbiertas=${inclAbiertas} />`}
+      ${tab === "resumen" && html`<${Resumen} M=${M} enRango=${enRango} meses=${meses} inclAbiertas=${inclAbiertas} JUS=${JUS} />`}
       ${tab === "viajes" && html`<${Viajes} M=${M} enRango=${enRango} inclAbiertas=${inclAbiertas} />`}
       ${tab === "comb" && html`<${Combustible} M=${M} enRango=${enRango} meses=${meses} />`}
       ${tab === "gg" && html`<${GastosGenerales} M=${M} enRango=${enRango} meses=${meses} />`}
       ${tab === "act" && html`<${Actividad} M=${M} raw=${raw} enRango=${enRango} />`}
-      ${tab === "cal" && html`<${Calidad} M=${M} enRango=${enRango} meses=${meses} />`}
+      ${tab === "cal" && html`<${Calidad} M=${M} enRango=${enRango} meses=${meses} JUS=${JUS} justif=${justif} soporta=${soportaJust} onJustificar=${justificar} onQuitar=${quitarJustif} />`}
       ${tab === "uso" && ses.username === "SOL" && html`<${UsoTableros} />`}
       <div class="nota" style=${{ marginTop: 24 }}>${fuentes}</div>
     </main>
