@@ -5955,7 +5955,7 @@ function Module2({
   mode = "entregas"
 }) {
   // mode: "entregas" (Plata a choferes) | "caja" (Caja). Comparten UI, difieren en:
-  //  - destinatario: chofer (CHOFERES) vs colaborador (COLABORADORES)
+  //  - destinatario: chofer (CHOFERES) vs la lista de responsables de entrega (ENTREGA_PLATA)
   //  - backend: getEntregas/saveEntrega vs getCaja/saveCaja
   //  - cache key y editabilidad
   const isCaja = mode === "caja";
@@ -6387,9 +6387,6 @@ function EntregaForm({
   // ID de la entrega fijado al abrir el formulario: si un guardado da error y se
   // reintenta, el servidor reconoce la misma entrega y no la duplica.
   const [baseIdNuevo] = useState(() => "ENT-" + Date.now());
-  // En Caja el destinatario son COLABORADORES; en Entregas son CHOFERES.
-  const destOptions = isCaja ? (dropdowns.COLABORADORES || []) : (dropdowns.CHOFERES || []);
-  const destLabel   = isCaja ? "Destinatario" : "Chofer (destinatario)";
   // Responsable de la entrega: sale de la hoja ENTREGA_PLATA (no de COLABORADORES).
   // Si el backend todavia no la manda, se cae a COLABORADORES para no romper.
   // Se garantiza que exista la opcion "Otros" para poder escribir a mano.
@@ -6397,8 +6394,20 @@ function EntregaForm({
     const base = (dropdowns.ENTREGA_PLATA && dropdowns.ENTREGA_PLATA.length) ? dropdowns.ENTREGA_PLATA : (dropdowns.COLABORADORES || []);
     return base.some(esOtros) ? base : [...base, "Otros"];
   }, [dropdowns]);
+  // En Caja el destinatario sale de la misma lista que el responsable de la
+  // entrega (con "Otros" para escribir a mano); en Entregas son CHOFERES.
+  const destOptions = isCaja ? respOptions : (dropdowns.CHOFERES || []);
+  const destLabel   = isCaja ? "Destinatario" : "Chofer (destinatario)";
   const [fecha, setFecha] = useState(entregaInicial?.fecha ? toInputDate(entregaInicial.fecha) : nowISO());
   const [chofer, setChofer] = useState(entregaInicial?.chofer || "");
+  // Caja: un destinatario guardado que no esta en la lista se muestra como "Otros" + el texto
+  const destFueraDeLista = isCaja && !!(entregaInicial?.chofer) && !respOptions.includes(entregaInicial.chofer);
+  const [destOtro, setDestOtro] = useState(destFueraDeLista);
+  const [destLibre, setDestLibre] = useState(destFueraDeLista ? entregaInicial.chofer : "");
+  function elegirDestinatario(v) {
+    if (isCaja && esOtros(v)) { setDestOtro(true); setChofer(destLibre); }
+    else { setDestOtro(false); setDestLibre(""); setChofer(v); }
+  }
   const [responsable, setResponsable] = useState(entregaInicial?.responsable || "");
   // Un responsable guardado que no esta en la lista es un nombre escrito a mano:
   // al editar se vuelve a mostrar como "Otros" + el texto.
@@ -6446,7 +6455,7 @@ function EntregaForm({
   function validate() {
     const e = {};
     if (!fecha) e.fecha = "Requerido";
-    if (!chofer) e.chofer = "Requerido";
+    if (!chofer) e.chofer = destOtro ? "Escribí el nombre" : "Requerido";
     if (!responsable) e.responsable = respOtro ? "Escribí el nombre" : "Requerido";
     if (!formaPago) e.formaPago = "Requerido";
     if (!isCaja && !concepto) e.concepto = "Elegí viaje o sueldo";
@@ -6534,9 +6543,16 @@ function EntregaForm({
     className: "form-error"
   }, errors.chofer)), /*#__PURE__*/React.createElement(SearchableSelect, {
     options: destOptions,
-    value: chofer,
-    onChange: setChofer,
+    value: destOtro ? "Otros" : chofer,
+    onChange: elegirDestinatario,
     placeholder: "A quién se entrega..."
+  }), destOtro && /*#__PURE__*/React.createElement("input", {
+    className: "form-input",
+    value: destLibre,
+    onChange: e => { setDestLibre(e.target.value); setChofer(e.target.value); },
+    placeholder: "Escribí el nombre...",
+    autoFocus: true,
+    style: { marginTop: 6 }
   })), !isCaja && /*#__PURE__*/React.createElement("div", {
     className: "form-group"
   }, /*#__PURE__*/React.createElement("label", {
