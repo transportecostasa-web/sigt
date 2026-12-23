@@ -6692,6 +6692,9 @@ function Module3({
   const [loading, setLoading] = useState(true);
   const [editRend, setEditRend] = useState(null); // rendición abierta que se está editando
   const [histView, setHistView] = useState(false); // ver historial de cerradas
+  // Lista de rendiciones en curso replegable, para ver mejor los tramos nuevos (se recuerda)
+  const [enCursoPlegado, setEnCursoPlegado] = useState(() => !!lsGet("sigt_rend_en_curso_plegado"));
+  function plegarEnCurso(v) { setEnCursoPlegado(v); lsSet("sigt_rend_en_curso_plegado", v); }
   const [verCerrada, setVerCerrada] = useState(null); // rendición cerrada abierta como documento
   const [reabriendo, setReabriendo] = useState(false);
   const [liquidacionesRRHH, setLiquidacionesRRHH] = useState([]); // para "Estado liquidación"
@@ -6973,6 +6976,15 @@ function Module3({
     // calculados para que el filtro y el orden trabajen sobre ellos.
     const lista = histView ? cerradas : abiertas;
     if (loading) return null;
+    // En curso: barra para replegar / desplegar la lista
+    const barraPlegar = !histView && lista.length > 0 && /*#__PURE__*/React.createElement("button", {
+      type: "button",
+      className: "btn btn-secondary btn-sm",
+      onClick: () => plegarEnCurso(!enCursoPlegado),
+      title: enCursoPlegado ? "Mostrar las rendiciones en curso" : "Ocultar las rendiciones en curso para ver mejor los tramos nuevos",
+      style: { marginBottom: 10 }
+    }, enCursoPlegado ? "▸ Mostrar rendiciones en curso (" + lista.length + ")" : "▾ Ocultar rendiciones en curso");
+    if (!histView && enCursoPlegado && lista.length > 0) return /*#__PURE__*/React.createElement("div", { style: { marginBottom: 16 } }, barraPlegar);
     if (lista.length === 0) return /*#__PURE__*/React.createElement("div", {
       className: "alert alert-info",
       style: {
@@ -7063,7 +7075,7 @@ function Module3({
     });
     return /*#__PURE__*/React.createElement("div", {
       style: { marginBottom: 20 }
-    }, /*#__PURE__*/React.createElement(DataTable, {
+    }, barraPlegar, /*#__PURE__*/React.createElement(DataTable, {
       llenarPantalla: false, // debajo va el alta de una rendicion nueva
       columns: cols,
       data: filas,
